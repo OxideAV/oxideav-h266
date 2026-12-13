@@ -4,6 +4,13 @@ All notable changes to this crate are recorded here.
 
 ## [Unreleased]
 
+## [0.0.13](https://github.com/OxideAV/oxideav-h266/compare/v0.0.12...v0.0.13) - 2026-12-13
+
+### Other
+
+- Repair rustdoc links and mark literal notation as code
+- separate h266 usage from engineering notes
+
 ## [0.0.12](https://github.com/OxideAV/oxideav-h266/compare/v0.0.11...v0.0.12) - 2026-11-21
 
 ### Other
