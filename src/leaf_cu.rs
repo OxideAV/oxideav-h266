@@ -1461,7 +1461,7 @@ pub struct CuNeighbourhood {
     pub above_cu_skip: bool,
     /// Round-149 — `MergeSubblockFlag[xNbL][yNbL]` per §9.3.4.2.2 /
     /// Table 133 merge-side row. Folded with `left_inter_affine` into
-    /// the ctxInc input for [`Self::read_merge_subblock_flag`] (the
+    /// the ctxInc input for `Self::read_merge_subblock_flag` (the
     /// §7.3.11.7 wire-up). Spec semantics: the per-CB merge-side
     /// neighbour flag — `true` only when the neighbouring CB was itself
     /// decoded with `merge_subblock_flag == 1`.

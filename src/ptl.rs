@@ -55,7 +55,7 @@ pub struct ProfileTierLevel {
 /// raw `u(4)` / `u(2)` widths. The six §7.3.3.2 V4 (01/2026) extensions
 /// are read when `gci_num_additional_bits > 5`; the remaining
 /// `gci_reserved_bit[i]` are skipped per §7.4.4.2 "decoders … shall
-/// ignore the values of the gci_reserved_bit[i] syntax elements when
+/// ignore the values of the `gci_reserved_bit[i]` syntax elements when
 /// present."
 ///
 /// When `gci_present_flag == 0`, every field is zero / `false` / `0`

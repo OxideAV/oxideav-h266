@@ -17,7 +17,7 @@
 //!   itself runs at the spec's full 1/16-pel granularity through the
 //!   existing [`crate::inter::predict_luma_block`] (VVC §8.5.6.3.2,
 //!   Table 27 8-tap luma filter `hpelIfIdx == 0`).
-//! * **`PRED_L0` only** — uni-prediction from L0[0]. Bi-pred and B-slice
+//! * **`PRED_L0` only** — uni-prediction from `L0[0]`. Bi-pred and B-slice
 //!   pipeline is out of scope.
 //! * **Spatial MVP** uses the `left` candidate when available, else the
 //!   `above` candidate, else zero (§7.4.7.3 minimum).

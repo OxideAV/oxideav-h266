@@ -48,7 +48,7 @@
 //!
 //! The recursive split path (`split_cu_flag = 1` → `split_qt_flag` →
 //! `coding_quadtree()`) is implemented for future rounds via
-//! [`encode_coding_tree_split_qt_iframe`] but unused by the round-52
+//! `encode_coding_tree_split_qt_iframe` but unused by the round-52
 //! pipeline.
 //!
 //! Decoder counterparts are exposed for round-trip tests:

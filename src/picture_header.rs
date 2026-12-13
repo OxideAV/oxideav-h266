@@ -136,9 +136,9 @@ pub struct ChromaWeight {
 /// `2^luma_log2_weight_denom` (when the flag is 0). `ChromaLog2WeightDenom
 /// = luma_log2_weight_denom + delta_chroma_log2_weight_denom`. The
 /// `ChromaOffsetLN[i][j]` reconstruction uses eq. 144:
-///   ChromaOffsetLN[i][j] = Clip3(-128, 127,
-///     128 + delta_chroma_offset_lN[i][j] -
-///     ((128 * ChromaWeightLN[i][j]) >> ChromaLog2WeightDenom))
+///   `ChromaOffsetLN[i][j]` = Clip3(-128, 127,
+///     128 + `delta_chroma_offset_lN[i][j]` -
+///     ((128 * `ChromaWeightLN[i][j]`) >> ChromaLog2WeightDenom))
 #[derive(Clone, Debug, Default)]
 pub struct PredWeightTable {
     /// `luma_log2_weight_denom`. Spec range 0..=7.

@@ -164,7 +164,7 @@ pub struct HalfPelOffset {
     pub dy_q16: i32,
 }
 
-/// Output of [`refine_mv_pair`]: per-list refined MV plus the diagnostic
+/// Output of `refine_mv_pair`: per-list refined MV plus the diagnostic
 /// integer-pel delta and half-pel sub-offset selected by the search.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DmvrRefineResult {
@@ -447,7 +447,7 @@ fn delta_mv_component(sad_minus: i64, sad_center: i64, sad_plus: i64) -> i32 {
 /// SAD retained for callers (and tests) that want a plain block-vs-block
 /// cost without the §8.5.3 padded-array indexing. It does NOT apply the
 /// even-row sub-sampling or the `(0, 0)` bias — those belong to the
-/// search's §8.5.3.3 path ([`sad_at_offset`]).
+/// search's §8.5.3.3 path (`sad_at_offset`).
 pub fn bilateral_matching_sad(
     pred_l0: &PicturePlane,
     pred_l1: &PicturePlane,

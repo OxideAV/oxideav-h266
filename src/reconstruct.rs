@@ -21,7 +21,7 @@
 //!
 //! In addition, this module hosts the picture-plane buffer
 //! ([`PicturePlane`]) and the per-CU reference-sample fetcher
-//! ([`fetch_intra_refs`]) used by the [`crate::ctu::CtuWalker`]
+//! (`fetch_intra_refs`) used by the [`crate::ctu::CtuWalker`]
 //! reconstruction pipeline. References are gathered from the
 //! already-reconstructed plane (top + left edges of the current TB);
 //! when a side is unavailable the spec's mid-grey substitution
@@ -272,14 +272,13 @@ pub fn clip_pixel(v: i32, bit_depth: u32) -> i16 {
 }
 
 /// Uniform scalar dequantisation. Level-scale table from eq. 1150:
-///   levelScale[rem6] = { 40, 45, 51, 57, 64, 72 }
+///   `levelScale[rem6]` = { 40, 45, 51, 57, 64, 72 }
 /// with `rem6 = Qp % 6`.
 /// `scale` = `levelScale[qp % 6] << (qp / 6)`; each coefficient is
 /// then `(coeff * scale + offset) >> (shift - transform_bd_offset)`
 /// with `shift = BitDepth + Log2(nTbS) - 5`.
 ///
-/// This helper applies the minimal version: `d[i] = (coeff * scale
-/// + (1 << (shift - 1))) >> shift`, which matches spec behaviour when
+/// This helper applies the minimal version: `d[i] = (coeff * scale + (1 << (shift - 1))) >> shift`, which matches spec behaviour when
 /// TuCResMode / JointCbCr scaling lists are all disabled.
 pub fn dequantise_block(
     coeffs: &[i32],

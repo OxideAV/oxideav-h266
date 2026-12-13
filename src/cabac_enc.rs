@@ -43,7 +43,7 @@ use oxideav_core::Result;
 
 use crate::cabac::ContextModel;
 
-/// CABAC arithmetic encoder — the exact dual of [`ArithDecoder`]
+/// CABAC arithmetic encoder — the exact dual of `ArithDecoder`
 /// (§9.3.4.3): the same `ivlCurrRange` evolution per decision /
 /// bypass / terminate bin, so the byte stream it emits decodes
 /// bin-for-bin.

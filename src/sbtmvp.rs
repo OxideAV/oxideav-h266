@@ -55,7 +55,7 @@
 //!    bounds applied to the collocated-sub-block (`xColSb, yColSb`) and
 //!    collocated-centre (`xColCb, yColCb`) locations. Takes the
 //!    `sps_subpic_treated_as_pic_flag[CurrSubpicIdx]` selector so the
-//!    sub-picture branch ([`PictureBoundary::SubpicRightBoundaryPos`])
+//!    sub-picture branch (`PictureBoundary::SubpicRightBoundaryPos`)
 //!    and the picture-wide branch (eqs. 724 / 731) are both reachable.
 //! 7. [`SbTmvpRecord`] — the typed per-CU record consumed by the CTU
 //!    walker's SbCol path. Carries the collocated-picture pointer
@@ -567,10 +567,10 @@ pub struct ColBlockMotion {
     /// `mvL1Col[xColCb][yColCb]` (1/16-pel; pre-§8.5.2.15 compression).
     pub mv_l1: MotionVector,
     /// `refIdxL0Col[xColCb][yColCb]` — index into the collocated
-    /// slice's RPL[0]. `-1` ⇒ no L0 reference.
+    /// slice's `RPL[0]`. `-1` ⇒ no L0 reference.
     pub ref_idx_l0: i32,
     /// `refIdxL1Col[xColCb][yColCb]` — index into the collocated
-    /// slice's RPL[1]. `-1` ⇒ no L1 reference.
+    /// slice's `RPL[1]`. `-1` ⇒ no L1 reference.
     pub ref_idx_l1: i32,
     /// r447 — resolved reference POC of the collocated cell's L0
     /// reference (`i32::MIN` = unresolved → fall back to the
@@ -588,7 +588,7 @@ pub type ColMotionSampler<'a> = &'a dyn Fn(i32, i32) -> ColBlockMotion;
 
 /// Per-list POC operands + `NoBackwardPredFlag` for the §8.5.2.12
 /// scaling. The same operands apply to every sub-block of one CU (the
-/// current picture POC and the per-list current-RPL[0] reference POC are
+/// current picture POC and the per-list current-`RPL[0]` reference POC are
 /// fixed at `refIdxLXSbCol = 0`), so they live on the CU-scoped input
 /// bundle rather than being recomputed per sub-block.
 pub struct SbTmvpFuseInputs<'a> {
@@ -680,7 +680,7 @@ impl SbColGrid {
 /// applied to `mvCol` before scaling, matching the round-25 temporal
 /// merge convention of integer-pel rounding (`mv >> 4 << 4`) which is
 /// sample-exact for the integer-pel test vectors.
-/// Public wrapper over [`derive_collocated_mv_subblock`] so the CTU
+/// Public wrapper over `derive_collocated_mv_subblock` so the CTU
 /// walker can run the §8.5.2.12 (sbFlag = 1) collocated-MV derivation
 /// for the §8.5.5.4 CU-centre block read (eqs. 729 – 731) outside this
 /// module. `x` selects the list (0 or 1).

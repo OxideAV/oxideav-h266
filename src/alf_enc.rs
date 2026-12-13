@@ -13,7 +13,7 @@
 //! _minus1 + 1` rows of `AlfCoeffC` / `AlfClipC`,
 //! [`chroma_alf_decide_and_apply`] picks per CTB the lower-SSE option
 //! among `{off, alt 0, …, alt N-1}` for one chroma component (Cb or Cr).
-//! Trial reconstructions use [`apply_alf`] with the corresponding
+//! Trial reconstructions use `apply_alf` with the corresponding
 //! component enabled and a per-CTB picture demanding `cb_on = true` (or
 //! `cr_on = true`) with the trial `alt_idx`.
 //!
@@ -63,9 +63,9 @@
 //! [`crate::alf::apply_alf`]'s second pass; round-42 mirrors it on the
 //! encoder by picking, per CTB, the lower-SSE option among
 //! `{off, idc=1, idc=2, …, idc=N}` where `N = aps.cc_{cb,cr}_coeff.len()`.
-//! Trial reconstructions reuse [`apply_alf`] with `luma_on = false`
+//! Trial reconstructions reuse `apply_alf` with `luma_on = false`
 //! everywhere so only the CC-ALF second pass fires; the snapshot
-//! semantics of [`apply_alf`] (`luma_pre = out.luma.samples.clone()`)
+//! semantics of `apply_alf` (`luma_pre = out.luma.samples.clone()`)
 //! mean the caller must hand `cc_alf_decide_and_apply` the
 //! pre-luma-ALF luma plane separately so each trial's `recPictureL`
 //! reads come from the correct §8.8.5.7 source.

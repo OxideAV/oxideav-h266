@@ -29,7 +29,7 @@
 //! ## Public surface
 //!
 //! 1. [`encode_abs_mvd_minus2`] — round-trip mirror of
-//!    [`crate::leaf_cu::LeafCuReader::read_abs_mvd_minus2`] under the
+//!    `crate::leaf_cu::LeafCuReader::read_abs_mvd_minus2` under the
 //!    §9.3.3.6 limited-EGk binarisation with `k = 1`,
 //!    `maxPreExtLen = 15`, `truncSuffixLen = 17`. All bins are
 //!    bypass-coded (`mvd_coding()` has no ctx-coded magnitude tail
@@ -136,7 +136,7 @@ pub const fn max_mvd_magnitude() -> i32 {
 /// with `k = 1`, `maxPreExtLen = 15`, `truncSuffixLen = 17`.
 ///
 /// All bins are bypass-coded. Mirror of
-/// [`crate::leaf_cu::LeafCuReader::read_abs_mvd_minus2`].
+/// `crate::leaf_cu::LeafCuReader::read_abs_mvd_minus2`.
 ///
 /// # Parameters
 ///
@@ -213,7 +213,7 @@ pub fn encode_abs_mvd_minus2(enc: &mut ArithEncoder, symbol_val: u32) -> Result<
 /// 3. for each component whose greater0 flag is 1:
 ///    `abs_mvd_minus2[c]` via [`encode_abs_mvd_minus2`] (**only
 ///    when greater1 == 1** — the §7.4.10.10 inference handles the
-///    greater1 == 0 case by collapsing |lMvd[c]| to 1) then
+///    greater1 == 0 case by collapsing |`lMvd[c]`| to 1) then
 ///    `mvd_sign_flag[c]` (bypass FL `cMax = 1`).
 ///
 /// # `lmvd` validity

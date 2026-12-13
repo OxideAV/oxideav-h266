@@ -239,7 +239,7 @@ pub fn annex_b_wrap(nal_payload: &[u8], out: &mut Vec<u8>) {
 ///
 /// Round-54 — adds two opt-in encoder-pipeline knobs:
 ///
-/// * [`Self::enable_alf_clip_rdo`] — when `true`, the per-class luma
+/// * `Self::enable_alf_clip_rdo` — when `true`, the per-class luma
 ///   ALF design pass is followed by [`crate::alf_aps_design::
 ///   design_clip_rdo_for_luma_aps`], which performs a greedy per-tap
 ///   descent over `alf_luma_clip_idx[ filtIdx ][ j ]`. The resulting
@@ -248,7 +248,7 @@ pub fn annex_b_wrap(nal_payload: &[u8], out: &mut Vec<u8>) {
 ///   and the wire APS carries `alf_luma_clip_flag = 1` plus the per-tap
 ///   block. Default `false` until validated on a broader corpus.
 ///
-/// * [`Self::enable_chroma_sao_merge`] — when `true`, the per-CTB chroma
+/// * `Self::enable_chroma_sao_merge` — when `true`, the per-CTB chroma
 ///   SAO RDO is followed by [`crate::sao_enc::apply_chroma_sao_merge`],
 ///   which considers `sao_merge_left_flag` / `sao_merge_up_flag` for
 ///   every chroma CTB and rewrites the `SaoPicture` chroma slots to

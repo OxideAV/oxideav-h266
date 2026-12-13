@@ -157,7 +157,7 @@ pub const DST_VII_32_COL_0_15: [[i16; 16]; 16] = [
 /// it as `transMatrix[ m ][ n ]` with `m = 16..31, n = 0..15` — the
 /// transformed-sample positions 16..31 at coefficient columns 0..15 —
 /// so the printed entry `[ r ][ c ]` carries `transMatrix[ 16 + c ]
-/// [ r ]` and [`apply_dst_vii_32`] indexes it accordingly.
+/// [ r ]` and `apply_dst_vii_32` indexes it accordingly.
 #[rustfmt::skip]
 pub const DST_VII_32_COL_16_31: [[i16; 16]; 16] = [
     [  66,  68,  72,  74,  77,  78,  80,  82,  84,  85,  86,  87,  88,  89,  90,  90],
@@ -225,7 +225,7 @@ pub const DCT_VIII_32_COL_0_15: [[i16; 16]; 16] = [
 /// transposed (see the module-level erratum note): eq. 1197 declares
 /// it as `transMatrix[ m ][ n ]` with `m = 16..31, n = 0..15`, so the
 /// printed entry `[ r ][ c ]` carries `transMatrix[ 16 + c ][ r ]`
-/// and [`apply_dct_viii_32`] indexes it accordingly. (Because the
+/// and `apply_dct_viii_32` indexes it accordingly. (Because the
 /// DCT-VIII kernel is symmetric in its two indices, this transposed
 /// read happens to equal the "high-frequency rows" reading — the
 /// DST-VII twin is where the two readings differ.)

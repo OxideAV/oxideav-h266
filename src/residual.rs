@@ -598,7 +598,7 @@ pub(crate) fn q_state_advance(q_state: i32, abs_level: u32) -> i32 {
 /// [`decode_tb_coefficients_opts`] (§7.3.11.11).
 ///
 /// * `dep_quant` — `sh_dep_quant_used_flag`: drives the QState trellis
-///   ([`Q_STATE_TRANS_TABLE`]), the QState-dependent `sig_coeff_flag`
+///   (`Q_STATE_TRANS_TABLE`), the QState-dependent `sig_coeff_flag`
 ///   ctxInc terms (§9.3.4.2.8 eqs. 1573 / 1574), the `ZeroPos`
 ///   derivation (§9.3.3.12 eq. 1536) and the
 ///   `TransCoeffLevel = (2 * AbsLevel − (QState > 1)) * sign` final

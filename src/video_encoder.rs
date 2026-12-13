@@ -34,7 +34,7 @@
 //!   through the §8.5.6.3 interpolation.
 //! * **Residual** (§7.3.11.10) — one luma and two chroma DCT-II
 //!   transform blocks per CU, quantised with the zero bin widened to a
-//!   quarter step above half a step ([`INTER_ROUNDING`]);
+//!   quarter step above half a step (`INTER_ROUNDING`);
 //!   `cu_qp_delta_abs = 0` once per CTU (one quantization group per
 //!   CTU on inter slices).
 //!

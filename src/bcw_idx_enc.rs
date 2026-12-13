@@ -78,7 +78,7 @@ use crate::leaf_cu::{BcwIdxGate, LeafCuCtxs};
 /// `value 0` maps to the eq. 980 default-weighted bi-pred composition
 /// `(predL0 + predL1 + 1) >> 1` per §7.4.12.5; values `1..=cMax` map
 /// into the eq. 981 BCW weight lookup `bcwWLut[k] = {4, 5, 3, 10, -2}`
-/// via the round-129 [`crate::leaf_cu::MvField::bcw_idx`] field.
+/// via the round-129 `crate::leaf_cu::MvField::bcw_idx` field.
 pub const fn bcw_idx_c_max(no_backward_pred_flag: bool) -> u32 {
     if no_backward_pred_flag { 4 } else { 2 }
 }

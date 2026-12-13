@@ -44,7 +44,7 @@
 //! [`design_per_class_luma_alf_filters`] splits the round-47 single-row
 //! Wiener pass into 25 independent regressions, one per §8.8.5.3
 //! `filtIdx`. Each pixel is assigned to a class via
-//! [`crate::alf::derive_luma_classification`] (the same routine the
+//! `crate::alf::derive_luma_classification` (the same routine the
 //! decoder side uses), and its tap features are reordered through the
 //! `transposeIdx` permutation into a "canonical" 12-coefficient slot
 //! (so the decoder's `f[idx[k]]` lookup at apply time recovers the
@@ -226,7 +226,7 @@ fn quantise_coeff(f: f64) -> i32 {
     rounded.clamp(-ALF_LUMA_COEFF_MAX_ABS, ALF_LUMA_COEFF_MAX_ABS)
 }
 
-/// Outcome of [`design_luma_alf_aps`]: the coefficients themselves
+/// Outcome of `design_luma_alf_aps`: the coefficients themselves
 /// plus a flag the caller can use to decide whether to ship the APS.
 #[derive(Clone, Debug, Default)]
 pub struct DesignedLumaAlf {
@@ -557,7 +557,7 @@ pub fn build_per_class_luma_alf_aps_data(designed: &DesignedLumaAlfPerClass) -> 
 /// The clip RDO is wholly **additive** on top of an already-designed
 /// per-class APS: the coefficients are kept as-is, and the search only
 /// touches `alf_luma_clip_idx[ filtIdx ][ j ]` (per Table 8 — values 0,
-/// 1, 2, 3 mapping to AlfClip[BitDepth][·]).
+/// 1, 2, 3 mapping to `AlfClip[BitDepth][·]`).
 ///
 /// `alf_luma_clip_flag` is `true` iff at least one tap of at least one
 /// class picked a non-zero clip index. When all taps stay at clip_idx

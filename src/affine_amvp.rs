@@ -211,7 +211,7 @@ pub struct NeighbourAffineQuery {
     pub nb_h: u32,
     /// `MotionModelIdc[xNb][yNb]` — the neighbour's affine model.
     /// Translational (idc == 0) suppresses the §8.5.5.5 invocation
-    /// per the "MotionModelIdc[xNbN][yNbN] is greater than 0" gate in
+    /// per the "`MotionModelIdc[xNbN][yNbN]` is greater than 0" gate in
     /// step 4 / step 5; constructed-CPMVP (§8.5.5.8) accepts it.
     pub motion_model: MotionModel,
     /// Neighbour's stored CPMV record on L0 — read by §8.5.5.5 when
@@ -504,7 +504,7 @@ pub struct ConstructedAffineMvpCorner {
 
 /// §8.5.5.8 per-corner neighbour cascade — picks the first
 /// effectively-available neighbour position whose prediction matches the
-/// current CU's RefPicList[X][refIdxLX].
+/// current CU's `RefPicList[X][refIdxLX]`.
 ///
 /// `positions` carries the cascade in order. The first element with
 /// `available == true` and a list-X-or-list-Y POC match contributes its
@@ -541,7 +541,7 @@ pub fn pick_constructed_corner(
 /// Inputs are the three (or two — `numCpMv == 2` ignores `bottom_left`)
 /// per-corner picks from [`pick_constructed_corner`]. The function
 /// AMVR-rounds each corner per the §8.5.5.8 "rounding process for motion
-/// vectors with mvX set equal to cpMvLX[*]" inner bullet, then emits:
+/// vectors with mvX set equal to `cpMvLX[*]`" inner bullet, then emits:
 ///
 /// * `availableConsFlagLX = TRUE` and the full per-CP candidate when
 ///   all `numCpMv` corners are available (the spec's

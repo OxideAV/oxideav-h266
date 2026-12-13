@@ -2,7 +2,7 @@
 //!
 //! This module ties together the encoder-side building blocks:
 //!
-//! * [`EncoderPipeline`] — a high-level encoder that accepts a
+//! * `EncoderPipeline` — a high-level encoder that accepts a
 //!   [`crate::reconstruct::PictureBuffer`] (source frame) + encoder config
 //!   and produces an Annex-B bitstream with real coded residuals for a
 //!   single IDR frame.
@@ -19,7 +19,7 @@
 //!    pred → residual → `forward_dct_ii_2d` → `quantize_tb_flat` →
 //!    `dequantize_tb_flat` → inverse transform → write `(pred +
 //!    dequant_residual).clamp(0, 255)` into `rec`. Per-TB quantised
-//!    levels are persisted as [`PreparedLumaTb`] for the second pass.
+//!    levels are persisted as `PreparedLumaTb` for the second pass.
 //!    Round-49 — the same DCT / quant / dequant / IDCT loop runs for
 //!    Cb + Cr at half luma resolution (4:2:0); chroma quantised levels
 //!    are stored alongside the luma levels in the same `PreparedLumaTb`.

@@ -105,12 +105,11 @@ pub struct NonMergeMvpSyntaxGate {
     /// `inter_pred_idc = PRED_L0` (no bin emitted), `ref_idx_l1 = 0`,
     /// `mvp_l1_flag = 0`, `sym_mvd_flag = 0`.
     pub b_slice: bool,
-    /// `sps_smvd_enabled_flag && !mvd_l1_zero_flag && RefList[0] and
-    /// RefList[1] each have a short-term ref with the spec's
-    /// `RefPicList[0][i].POC > currPic.POC` / `RefPicList[1][j].POC <
-    /// currPic.POC` (or the symmetric reverse) arrangement —
-    /// whichever the caller has resolved into a single boolean for
-    /// this CU. When `false` §7.4.12.7 infers `sym_mvd_flag = 0`.
+    /// The caller resolves this flag for the current CU. SMVD requires
+    /// `sps_smvd_enabled_flag && !mvd_l1_zero_flag` and a short-term
+    /// reference on each list with `RefPicList[0][i].POC > currPic.POC`
+    /// and `RefPicList[1][j].POC < currPic.POC`, or the reverse.
+    /// When `false` §7.4.12.7 infers `sym_mvd_flag = 0`.
     pub sym_mvd_gate_open: bool,
     /// `NumRefIdxActive[0]` for the current slice — `ref_idx_l0` has
     /// `cMax = NumRefIdxActive[0] - 1`; when this is `0` or `1` no

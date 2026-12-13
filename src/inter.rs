@@ -6,7 +6,7 @@
 //!   storage of the MV / refIdx / predFlag tuple a CU writes after its
 //!   `merge_data()` resolves. Future rounds extend this to multiple
 //!   reference pictures and bi-prediction; today only refIdx 0 of
-//!   [`MotionField::list_l0`] is exercised.
+//!   `MotionField::list_l0` is exercised.
 //! * [`ReferencePicture`] — a 4:2:0 reference frame plus its POC. The
 //!   round-21 walker carries a single reference (the last decoded IDR)
 //!   and only supports `predFlagL0 == 1, predFlagL1 == 0` (P-slice).
@@ -34,8 +34,8 @@
 //!   merge_idx; consumed by the CTU walker to drive merge derivation.
 //! * [`mc_copy_block_int`] — integer-pel motion compensation. The
 //!   round-21 path takes one block from a reference picture and writes
-//!   it into the current picture buffer at integer (xCb + mvLX[0]/16,
-//!   yCb + mvLX[1]/16). For all-zero MVs (the all-skip P-slice case)
+//!   it into the current picture buffer at integer (xCb + `mvLX[0]`/16,
+//!   yCb + `mvLX[1]`/16). For all-zero MVs (the all-skip P-slice case)
 //!   this collapses to a memcpy of the reference frame; the bilinear
 //!   stub for chroma is used unconditionally because round-21 only
 //!   exercises integer alignment, in which case the bilinear collapses
@@ -1593,7 +1593,7 @@ pub fn combine_ciip_samples(
 /// the parser's `1/4`-luma-derived [`MotionVector`] magnitude). The
 /// §8.5.2.1 final-MV fold (`mvLX = mvpLX + (mvdLX << AmvrShift)`) is
 /// applied by the reconstruction path via
-/// [`crate::amvp::derive_final_mv`] using the captured [`AmvrShift`].
+/// [`crate::amvp::derive_final_mv`] using the captured `AmvrShift`.
 ///
 /// `pred_dir` is the §7.4.12.4 `inter_pred_idc` (PRED_L0 / PRED_L1 /
 /// PRED_BI). For a P-slice CU it is always PRED_L0. For PRED_L1 the L0
@@ -1790,7 +1790,7 @@ pub fn compress_temporal_mv(mv: MotionVector) -> MotionVector {
 /// §8.5.2.11 — derive one half (L0 or L1) of the temporal merge
 /// candidate. Returns the fetched-and-scaled `(mv, available)` pair.
 ///
-/// `x` selects which RefPicList[X] the *current* CU's refIdx points
+/// `x` selects which `RefPicList[X]` the *current* CU's refIdx points
 /// into. Per spec the temporal candidate's reference index is fixed at
 /// `refIdxL{X}Col = 0` (§8.5.2.2 step 2), so the caller passes the POC
 /// of `RefPicList[X][0]` as `inputs.current_ref_poc`.
@@ -2748,7 +2748,7 @@ pub fn predict_luma_block_hpel(
 /// 14-bit signed); at `BitDepth = 10` the range expands to 16-bit;
 /// at `BitDepth = 12` it expands to 18-bit. Recovering an 8-bit
 /// sample from the BD = 8 intermediate is `(v + 32) >> 6` clipped
-/// to `[0, 255]` — i.e. the existing [`pb_clip_8bit`] helper —
+/// to `[0, 255]` — i.e. the existing `pb_clip_8bit` helper —
 /// which makes a high-precision → 8-bit conversion bit-identical
 /// to [`predict_luma_block`].
 ///
@@ -2914,8 +2914,8 @@ fn chroma_v_only_4tap(plane: &PicturePlane, x_clamped: usize, y_int: i32, y_frac
 /// The simplified round-22 mapping when chroma_format_idc == 1 (4:2:0)
 /// and there is no scaling / collocated-flag adjustment is:
 ///
-///   xIntC = (dst_x_chroma) + (mvLX[0] >> 5)
-///   xFracC = mvLX[0] & 31
+///   xIntC = (dst_x_chroma) + (`mvLX[0]` >> 5)
+///   xFracC = `mvLX[0]` & 31
 ///
 /// Equivalently with the luma MV `mv` in 1/16 luma-pel units:
 ///   chromaMv = mv (still in 1/16 luma units, which == 1/32 chroma

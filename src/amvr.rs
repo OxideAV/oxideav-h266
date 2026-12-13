@@ -129,7 +129,7 @@ pub fn apply_amvr_shift(mvd: MotionVector, amvr_shift: AmvrShift) -> MotionVecto
 /// §9.3.4.2 / Table 132 ctxInc helper for `amvr_flag`. The Table 132
 /// row reads `inter_affine_flag[ ][ ] ? 1 : 0` (no IBC column — when
 /// `CuPredMode == MODE_IBC` the §7.4.12.7 inference fires and the
-/// flag is set to 1 without being parsed; see [`Self::for_ibc`] for
+/// flag is set to 1 without being parsed; see `Self::for_ibc` for
 /// the corresponding shift-table row). Returns `0` for the regular
 /// AMVR path and `1` for affine-AMVR. Callers that pass `mode_ibc =
 /// true` get the inactive sentinel `2`, which is never used to index

@@ -480,8 +480,8 @@ pub fn ctx_inc_bcw_idx(bin_idx: u32) -> u32 {
 /// (FL `cMax = 1`); its ctxSetIdx is 0, and the per-neighbour `condL` /
 /// `condA` predicates collapse to
 ///
-///   condL = MergeSubblockFlag[xNbL][yNbL] || InterAffineFlag[xNbL][yNbL]
-///   condA = MergeSubblockFlag[xNbA][yNbA] || InterAffineFlag[xNbA][yNbA]
+///   condL = `MergeSubblockFlag[xNbL][yNbL]` || `InterAffineFlag[xNbL][yNbL]`
+///   condA = `MergeSubblockFlag[xNbA][yNbA]` || `InterAffineFlag[xNbA][yNbA]`
 ///
 /// per the merge-side row of Table 133. The standard §6.4.4 availability
 /// gate folds in here as `(cond && avail)`; unavailable neighbours
@@ -516,8 +516,8 @@ pub fn ctx_inc_merge_subblock_idx() -> u32 {
 /// `merge_subblock_flag` row of Table 133 (round-152: spec lists the
 /// two syntax elements side-by-side under one definition):
 ///
-///   condL = MergeSubblockFlag[xNbL][yNbL] || InterAffineFlag[xNbL][yNbL]
-///   condA = MergeSubblockFlag[xNbA][yNbA] || InterAffineFlag[xNbA][yNbA]
+///   condL = `MergeSubblockFlag[xNbL][yNbL]` || `InterAffineFlag[xNbL][yNbL]`
+///   condA = `MergeSubblockFlag[xNbA][yNbA]` || `InterAffineFlag[xNbA][yNbA]`
 ///
 /// The standard §6.4.4 availability gate folds in here as
 /// `(cond && avail)`; unavailable neighbours contribute 0 to the sum.

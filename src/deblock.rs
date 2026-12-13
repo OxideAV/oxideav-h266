@@ -714,7 +714,7 @@ pub fn apply_deblocking(
 }
 
 /// r429 — [`apply_deblocking`] with the §8.8.3.1 tile / virtual
-/// boundary edge exclusion lists (see [`apply_deblocking_regions`]).
+/// boundary edge exclusion lists (see `apply_deblocking_regions`).
 #[allow(clippy::too_many_arguments)]
 pub fn apply_deblocking_clipped(
     out: &mut PictureBuffer,

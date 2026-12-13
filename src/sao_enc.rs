@@ -338,13 +338,13 @@ fn sao_decide_ctb_constrained(
 /// Derive EO category (0..4) for sample `r` with neighbours `n0`, `n1`.
 /// Per §8.8.4.2 Table 11: `edgeType = Sign(r - n0) + Sign(r - n1)`.
 ///
-/// | edgeType | category |
-/// |----------|----------|
-/// |     2    |    4     |  local maximum
-/// |     1    |    3     |  convex (one neighbour smaller, one equal)
-/// |     0    |    0     |  flat (both neighbours same or opposite)
-/// |    -1    |    2     |  concave (one neighbour larger, one equal)
-/// |    -2    |    1     |  local minimum
+/// | edgeType | category | Interpretation |
+/// |----------|----------|----------------|
+/// |     2    |    4     |  local maximum |
+/// |     1    |    3     |  convex (one neighbour smaller, one equal) |
+/// |     0    |    0     |  flat (both neighbours same or opposite) |
+/// |    -1    |    2     |  concave (one neighbour larger, one equal) |
+/// |    -2    |    1     |  local minimum |
 #[inline]
 fn eo_category(r: u16, n0: u16, n1: u16) -> usize {
     let r = r as i32;

@@ -8,7 +8,7 @@
 //! The decoded-picture buffer (DPB) is not modelled here — resolving a
 //! concrete reference picture from a `(layer_id, POC)` key is a later
 //! increment. What this module produces instead is a list of
-//! [`RefPicListEntry`] values, each annotated with the predicted POC and
+//! [`RefPicListEntry`](crate::sps::RefPicListEntry) values, each annotated with the predicted POC and
 //! a classification (STRP / LTRP / ILRP). A higher-level wrapper can then
 //! walk the DPB and substitute "no reference picture" for missing entries.
 //!
@@ -23,7 +23,7 @@ use crate::sps::{
     parse_ref_pic_list_struct,
 };
 
-/// Classification of a built [`RefPicListEntry`].
+/// Classification of a built [`RefPicListEntry`](crate::sps::RefPicListEntry).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RefPicKind {
     /// Short-term reference — POC matched exactly.

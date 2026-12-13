@@ -93,8 +93,8 @@
 //!   (`matrixSize × matrixSize` → `nTbW × nTbH`). Transform-skip
 //!   (eqs. 1145 / 1146 — `bdShift = 10`, `rectNonTsFlag = 0`) and
 //!   BDPCM accumulation (eqs. 1153 / 1154) are now wired through
-//!   [`DequantParams::transform_skip`] / [`DequantParams::bdpcm`] /
-//!   [`DequantParams::bdpcm_dir`].
+//!   `DequantParams::transform_skip` / `DequantParams::bdpcm` /
+//!   `DequantParams::bdpcm_dir`.
 //! * [`cabac_enc`] — round-16 forward-side CABAC engine (`encode_decision`
 //!   / `encode_bypass` / `encode_terminate` + `finish`). Uses
 //!   a bounded 10-bit low register with outstanding-bit carry
@@ -459,7 +459,7 @@ pub fn register_codecs(reg: &mut CodecRegistry) {
 /// Unified registration entry point — installs VVC into the codec
 /// sub-registry of the supplied [`oxideav_core::RuntimeContext`].
 ///
-/// Also wired into [`oxideav_meta::register_all`] via the
+/// Also wired into `oxideav_meta::register_all` via the
 /// [`oxideav_core::register!`] macro below.
 pub fn register(ctx: &mut oxideav_core::RuntimeContext) {
     register_codecs(&mut ctx.codecs);

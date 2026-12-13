@@ -377,7 +377,7 @@ pub struct PartitionConstraints {
 ///
 /// * **ST** (short-term reference) — carries `abs_delta_poc_st` and an
 ///   optional `strp_entry_sign_flag`. The composed signed POC delta is
-///   exposed as [`RefPicListEntry::delta_poc_val_st`] (equation 151).
+///   exposed as `RefPicListEntry::delta_poc_val_st` (equation 151).
 /// * **LT** (long-term reference) — either the LSB is listed inline as
 ///   `rpls_poc_lsb_lt` (when `ltrp_in_header_flag == 0`) or is deferred
 ///   to the containing PH/slice header (when `ltrp_in_header_flag == 1`).

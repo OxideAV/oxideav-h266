@@ -30,9 +30,9 @@
 //!   + sh_qp_delta + ph_qp_delta` clipped to [-QpBdOffset, 63]).
 //! * [`SliceCabacState`] — the per-slice CABAC context bundle (§9.3.2.2
 //!   entry + first-CTU init; context table dispatch is done by
-//!   [`coding_tree::TreeCtxs::init`]).
+//!   `coding_tree::TreeCtxs::init`).
 //! * [`CtuWalker`] — orchestrator that iterates CTUs, calls
-//!   [`coding_tree::TreeWalker`] for each CTU, and surfaces
+//!   `coding_tree::TreeWalker` for each CTU, and surfaces
 //!   `Error::Unsupported` when asked to reconstruct a leaf CU. Exposes
 //!   [`CtuWalker::decode_leaf_cu_syntax`] for callers that want to
 //!   consume a leaf's `coding_unit()` bins into a

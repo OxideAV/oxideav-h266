@@ -22,9 +22,9 @@
 //!
 //! * Tables 36 + 37 transcribed verbatim.
 //! * [`derive_gpm_partition`] decodes `(angleIdx, distanceIdx)`.
-//! * [`gpm_weight_at`] evaluates the per-pixel `wValue` (eqs. 999 – 1015)
+//! * `gpm_weight_at` evaluates the per-pixel `wValue` (eqs. 999 – 1015)
 //!   for any `(x, y)` inside the CU.
-//! * [`derive_gpm_mv_indices`] implements §8.5.4.2 step 2 — the
+//! * `derive_gpm_mv_indices` implements §8.5.4.2 step 2 — the
 //!   `m` / `n` adjustment and the `predListFlag = X` / `(1 − X)`
 //!   selection (eqs. 646 – 655).
 //! * [`blend_gpm_into_plane`] runs eq. 1016 across a `(cbWidth × cbHeight)`
@@ -380,7 +380,7 @@ pub fn derive_gpm_partition_motion(
 /// arrays at the **final** post-§8.5.6.6.2 8-bit precision (i.e. each
 /// entry is already clipped to `[0, 255]` and the §8.5.7.2 blend
 /// re-applies the eq. 1016 division). For higher bit-depths callers
-/// should run [`blend_gpm_into_plane_u16`] (a future round).
+/// should run `blend_gpm_into_plane_u16` (a future round).
 /// r447 — §8.5.7.2 eq. 1016 blend over the REAL §8.5.6.3
 /// high-precision per-partition arrays (`BitDepth + 6` domain,
 /// CU-anchored, length `cb_w * cb_h`) — no re-lift of clipped samples.
