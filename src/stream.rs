@@ -22,6 +22,7 @@
 //! Reconstruction runs on BitDepth-parametric `u16` planes (8..=16).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use oxideav_core::{ColorSignal, Error, Result, TransferCharacteristics};
 
@@ -44,9 +45,10 @@ use crate::sei_payload::{
     ContentLightLevelInfo, MasteringDisplayColourVolume, SeiPayload, parse_sei_payload,
 };
 use crate::slice_header::{
-    PhAlfState, PhState, SliceType, StatefulSliceHeader, parse_slice_header_stateful,
+    PhAlfState, PhState, SliceType, StatefulSliceHeader, parse_slice_header_stateful_with_scan,
 };
 use crate::sps::{SeqParameterSet, parse_sps};
+use crate::tile_scan::TileScan;
 use crate::vui::VuiParameters;
 
 /// One decoded picture, in decode order.
@@ -152,6 +154,19 @@ struct PictureUnit {
 pub struct StreamDecoder {
     spss: HashMap<u8, SeqParameterSet>,
     ppss: HashMap<u8, PicParameterSet>,
+    /// §6.5.1 picture layout (tile grid, CTB lists of the slices,
+    /// slice ↔ subpicture tables) per PPS id — derived when the first
+    /// slice header or picture needs it and kept until that PPS or any
+    /// SPS is replaced, so a slice header costs its own syntax only. A
+    /// pair that fails the §7.4.3.5 cross-checks or the derivation
+    /// keeps its error: every further slice referring to it is refused
+    /// without repeating the work.
+    layouts: HashMap<u8, Result<Arc<TileScan>>>,
+    /// RBSP bytes of the SPS / PPS held per id: a parameter set sent
+    /// again unchanged (as streams do at every random access point)
+    /// leaves the derived layouts in place.
+    sps_bytes: HashMap<u8, Vec<u8>>,
+    pps_bytes: HashMap<u8, Vec<u8>>,
     alf_apss: HashMap<u8, AlfApsData>,
     lmcs_apss: HashMap<u8, LmcsData>,
     sl_apss: HashMap<u8, ScalingListData>,
@@ -463,7 +478,12 @@ impl StreamDecoder {
                             u64::from(sps.sps_pic_width_max_in_luma_samples),
                             u64::from(sps.sps_pic_height_max_in_luma_samples),
                         )?;
-                        self.spss.insert(sps.sps_seq_parameter_set_id, sps);
+                        let id = sps.sps_seq_parameter_set_id;
+                        if self.sps_bytes.get(&id) != Some(&rbsp) {
+                            self.layouts.clear();
+                            self.sps_bytes.insert(id, rbsp);
+                        }
+                        self.spss.insert(id, sps);
                     }
                     NalUnitType::PpsNut => {
                         let pps = parse_pps(&rbsp)?;
@@ -472,7 +492,12 @@ impl StreamDecoder {
                             u64::from(pps.pps_pic_width_in_luma_samples),
                             u64::from(pps.pps_pic_height_in_luma_samples),
                         )?;
-                        self.ppss.insert(pps.pps_pic_parameter_set_id, pps);
+                        let id = pps.pps_pic_parameter_set_id;
+                        if self.pps_bytes.get(&id) != Some(&rbsp) {
+                            self.layouts.remove(&id);
+                            self.pps_bytes.insert(id, rbsp);
+                        }
+                        self.ppss.insert(id, pps);
                     }
                     _ => self.stash_aps(&rbsp)?,
                 }
@@ -506,13 +531,15 @@ impl StreamDecoder {
                         .as_ref()
                         .map(|l| l.ph_pic_parameter_set_id)
                         .ok_or_else(|| Error::invalid("h266 stream: PH-in-SH without PH"))?;
+                    let scan = self.layout(pps_id)?;
                     let (sps, pps) = self.resolve_ps(pps_id)?;
                     let ph_state = PhState {
                         nal_unit_type: t,
                         num_extra_sh_bits: sps.num_extra_sh_bits,
                         ..Default::default()
                     };
-                    let sh = parse_slice_header_stateful(&rbsp, sps, pps, &ph_state)?;
+                    let sh =
+                        parse_slice_header_stateful_with_scan(&rbsp, sps, pps, &ph_state, &scan)?;
                     let ph = sh
                         .embedded_ph
                         .as_deref()
@@ -612,12 +639,38 @@ impl StreamDecoder {
         Ok((sps, pps))
     }
 
+    /// The §6.5.1 layout of PPS `pps_id` and the SPS it refers to,
+    /// from the cache or derived now (after the §7.4.3.5 cross-checks
+    /// of the pair, so a PPS that does not fit its SPS never reaches
+    /// the derivation).
+    fn layout(&mut self, pps_id: u32) -> Result<Arc<TileScan>> {
+        let key = pps_id as u8;
+        if let Some(cached) = self.layouts.get(&key) {
+            return match cached {
+                Ok(scan) => Ok(scan.clone()),
+                Err(e) => Err(replay_error(e)),
+            };
+        }
+        // An unknown parameter set is not cached: it may still arrive.
+        let (sps, pps) = self.resolve_ps(pps_id)?;
+        let derived = check_pps_against_sps(sps, pps)
+            .and_then(|()| TileScan::derive(sps, pps))
+            .map(Arc::new);
+        let out = match &derived {
+            Ok(scan) => Ok(scan.clone()),
+            Err(e) => Err(replay_error(e)),
+        };
+        self.layouts.insert(key, derived);
+        out
+    }
+
     fn parse_slice_with_ph(
-        &self,
+        &mut self,
         rbsp: &[u8],
         ph: &PictureHeader,
         nal_type: NalUnitType,
     ) -> Result<StatefulSliceHeader> {
+        let scan = self.layout(ph.ph_pic_parameter_set_id)?;
         let (sps, pps) = self.resolve_ps(ph.ph_pic_parameter_set_id)?;
         let ph_state = PhState {
             ph_inter_slice_allowed_flag: ph.ph_inter_slice_allowed_flag,
@@ -644,7 +697,7 @@ impl StreamDecoder {
             ph_collocated_ref_idx: ph.ph_collocated_ref_idx,
             ph_alf: PhAlfState::from_ph(ph),
         };
-        let sh = parse_slice_header_stateful(rbsp, sps, pps, &ph_state)?;
+        let sh = parse_slice_header_stateful_with_scan(rbsp, sps, pps, &ph_state, &scan)?;
         // Triage aid (`H266_DBG_SH`): one Debug dump per parsed slice
         // header (the PH state it resolved against first).
         if crate::dbg_env::var_os("H266_DBG_SH").is_some() {
@@ -775,6 +828,7 @@ impl StreamDecoder {
                 pic.nal_type, pic.temporal_id
             );
         }
+        let scan = self.layout(ph.ph_pic_parameter_set_id)?;
         let (sps, pps) = self.resolve_ps(ph.ph_pic_parameter_set_id)?;
         let sps = sps.clone();
         let pps = pps.clone();
@@ -952,6 +1006,7 @@ impl StreamDecoder {
 
         let mut walker =
             CtuWalker::begin_slice(&layout, &sps, &pps, sh0, ph.ph_qp_delta, &cabacs[0])?;
+        walker.set_tile_scan(scan);
 
         // §7.4.3.8 — apply the PH partition-constraints override: the
         // PH values replace the SPS set for this picture, per section
@@ -1420,6 +1475,16 @@ impl StreamDecoder {
             hash_status,
         });
         Ok(())
+    }
+}
+
+/// A copy of a cached error (the error type does not clone).
+fn replay_error(e: &Error) -> Error {
+    match e {
+        Error::InvalidData(m) => Error::InvalidData(m.clone()),
+        Error::Unsupported(m) => Error::Unsupported(m.clone()),
+        Error::ResourceExhausted(m) => Error::ResourceExhausted(m.clone()),
+        other => Error::invalid(other.to_string()),
     }
 }
 

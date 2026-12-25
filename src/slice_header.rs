@@ -350,11 +350,34 @@ pub fn parse_slice_header(rbsp: &[u8]) -> Result<SliceHeader> {
 /// * `pps_*_info_in_ph_flag` values are inferred to 1 under the same
 ///   assumption (§7.4.3.5) — the RPL / SAO / ALF / WP / QP-delta
 ///   branches that would require per-slice state therefore collapse.
+///
+/// This entry point derives the §6.5.1 picture layout
+/// ([`crate::tile_scan::TileScan`]) on every call. A caller that
+/// parses many slice headers against one SPS + PPS pair derives it
+/// once and uses [`parse_slice_header_stateful_with_scan`].
 pub fn parse_slice_header_stateful(
     rbsp: &[u8],
     sps: &SeqParameterSet,
     pps: &PicParameterSet,
     ph_state: &PhState,
+) -> Result<StatefulSliceHeader> {
+    let scan = crate::tile_scan::TileScan::derive(sps, pps)?;
+    parse_slice_header_stateful_with_scan(rbsp, sps, pps, ph_state, &scan)
+}
+
+/// [`parse_slice_header_stateful`] against a picture layout the caller
+/// derived from the same SPS + PPS pair
+/// ([`crate::tile_scan::TileScan::derive`]). The layout depends on the
+/// two parameter sets only, so one derivation serves every slice
+/// header until either of them changes; the parse itself then costs
+/// what the header's own syntax costs, whatever the number of
+/// subpictures, tiles and slices in the picture.
+pub fn parse_slice_header_stateful_with_scan(
+    rbsp: &[u8],
+    sps: &SeqParameterSet,
+    pps: &PicParameterSet,
+    ph_state: &PhState,
+    scan: &crate::tile_scan::TileScan,
 ) -> Result<StatefulSliceHeader> {
     if rbsp.is_empty() {
         return Err(Error::invalid("h266 SH: empty RBSP"));
@@ -451,37 +474,10 @@ pub fn parse_slice_header_stateful(
         .as_ref()
         .map(|p| p.num_tiles_in_pic)
         .unwrap_or(1);
-    let scan = crate::tile_scan::TileScan::derive(sps, pps)?;
     let curr_subpic_idx = match (sh_subpic_id, sps.subpic_info.as_ref()) {
-        (Some(id), Some(info)) => {
-            let n = info.num_subpics_minus1 + 1;
-            let mut found = None;
-            for i in 0..n {
-                let val = if info.subpic_id_mapping_explicitly_signalled_flag {
-                    if pps.pps_subpic_id_mapping_present_flag {
-                        pps.subpic_id_mapping
-                            .as_ref()
-                            .and_then(|m| m.pps_subpic_id.get(i as usize).copied())
-                            .ok_or_else(|| {
-                                Error::invalid("h266 SH: PPS subpic id mapping too short")
-                            })?
-                    } else {
-                        info.subpic_ids.get(i as usize).copied().ok_or_else(|| {
-                            Error::invalid("h266 SH: SPS subpic id mapping too short")
-                        })?
-                    }
-                } else {
-                    i
-                };
-                if val == id {
-                    found = Some(i);
-                    break;
-                }
-            }
-            found.ok_or_else(|| {
-                Error::invalid(format!("h266 SH: sh_subpic_id {id} matches no SubpicIdVal"))
-            })?
-        }
+        (Some(id), Some(_)) => scan.subpic_idx_for_id(id).ok_or_else(|| {
+            Error::invalid(format!("h266 SH: sh_subpic_id {id} matches no SubpicIdVal"))
+        })?,
         _ => 0,
     };
     let num_slices_in_subpic = scan
@@ -887,18 +883,21 @@ pub fn parse_slice_header_stateful(
     // transitions plus, with `sps_entropy_coding_sync_enabled_flag`
     // (WPP), every CTU-row change.
     let num_entry_points = if sps.sps_entry_point_offsets_present_flag {
-        let ctbs: Vec<u32> = if pps.pps_rect_slice_flag || pps.partition.is_none() {
-            scan.ctb_addr_in_slice
-                .get(pic_level_slice_idx as usize)
-                .cloned()
-                .ok_or_else(|| {
-                    Error::invalid(format!(
-                        "h266 SH: slice index {pic_level_slice_idx} has no derived CTB list"
-                    ))
-                })?
-        } else {
-            scan.raster_slice_ctbs(sh_slice_address, sh_num_tiles_in_slice_minus1 + 1)?
-        };
+        let ctbs: std::borrow::Cow<'_, [u32]> =
+            if pps.pps_rect_slice_flag || pps.partition.is_none() {
+                scan.ctb_addr_in_slice
+                    .get(pic_level_slice_idx as usize)
+                    .map(|list| std::borrow::Cow::Borrowed(list.as_slice()))
+                    .ok_or_else(|| {
+                        Error::invalid(format!(
+                            "h266 SH: slice index {pic_level_slice_idx} has no derived CTB list"
+                        ))
+                    })?
+            } else {
+                std::borrow::Cow::Owned(
+                    scan.raster_slice_ctbs(sh_slice_address, sh_num_tiles_in_slice_minus1 + 1)?,
+                )
+            };
         scan.num_entry_points(&ctbs, sps.sps_entropy_coding_sync_enabled_flag)
     } else {
         0

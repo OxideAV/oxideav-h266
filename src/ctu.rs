@@ -1110,6 +1110,10 @@ pub struct CtuWalker<'a, 'b> {
     /// [`Self::decode_picture_into`] from the SPS + PPS + slice header
     /// via [`crate::tile_scan::TileScan`].
     tile_walk: Option<TileWalkState>,
+    /// §6.5.1 layout of the SPS + PPS pair, shared by every slice of
+    /// the picture ([`Self::set_tile_scan`]); derived on first use
+    /// otherwise.
+    tile_scan: Option<std::sync::Arc<crate::tile_scan::TileScan>>,
     /// r429 — §6.4.4 availability region of the *current* CTU: the
     /// containing tile's luma-sample rectangle (`x0, y0, x1, y1`,
     /// half-open, clipped to the picture). Neighbour probes outside it
@@ -1179,7 +1183,7 @@ pub struct CtuWalker<'a, 'b> {
 
 /// r429 — resolved §6.5.1 walk plan for a tiled / WPP slice.
 struct TileWalkState {
-    scan: crate::tile_scan::TileScan,
+    scan: std::sync::Arc<crate::tile_scan::TileScan>,
     /// `CtbAddrInCurrSlice[]` — picture-raster CTB addresses in
     /// decoding order.
     slice_ctbs: Vec<u32>,
@@ -1473,6 +1477,7 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
             nbr_map: CuNeighbourMap::new(layout.pic_width_luma, layout.pic_height_luma),
             nbr_map_chroma: CuNeighbourMap::new(layout.pic_width_luma, layout.pic_height_luma),
             tile_walk: None,
+            tile_scan: None,
             region_rect: (0, 0, layout.pic_width_luma, layout.pic_height_luma),
             region_col_cap: u32::MAX,
             first_ctb_row_in_slice: true,
@@ -12697,6 +12702,14 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
         Ok(())
     }
 
+    /// Hand the walker the §6.5.1 layout of its SPS + PPS pair
+    /// ([`crate::tile_scan::TileScan::derive`]) so it is not derived
+    /// again for this picture. The caller guarantees it was derived
+    /// from the same two parameter sets.
+    pub fn set_tile_scan(&mut self, scan: std::sync::Arc<crate::tile_scan::TileScan>) {
+        self.tile_scan = Some(scan);
+    }
+
     /// r429 — build the [`TileWalkState`] for a partitioned (or
     /// entropy-sync) stream. No-op when the PPS has no partition block
     /// and `sps_entropy_coding_sync_enabled_flag` is 0 (the historical
@@ -12709,7 +12722,18 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
         if self.pps.partition.is_none() && !wpp {
             return Ok(());
         }
-        let scan = crate::tile_scan::TileScan::derive(self.sps, self.pps)?;
+        // The layout depends on the SPS + PPS only: one derivation
+        // serves every slice of the picture (and, handed in through
+        // `set_tile_scan`, every picture of the pair).
+        let scan = match &self.tile_scan {
+            Some(scan) => scan.clone(),
+            None => {
+                let scan =
+                    std::sync::Arc::new(crate::tile_scan::TileScan::derive(self.sps, self.pps)?);
+                self.tile_scan = Some(scan.clone());
+                scan
+            }
+        };
         // `CtbAddrInCurrSlice[]` — §7.4.8: for rectangular layouts the
         // slice header's `sh_slice_address` is the subpicture-level
         // slice index, resolved through the §6.5.1 eq. 23 lists to the

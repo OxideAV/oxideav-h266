@@ -441,6 +441,26 @@ pub fn profile_name(profile_idc: u8) -> Option<&'static str> {
     }
 }
 
+/// Table A.2 — `MaxSlicesPerAu` of a `general_level_idc`. `None` for
+/// level 15.5 (`general_level_idc == 255`, which Annex A leaves
+/// without limits) and for values the table does not define.
+///
+/// §7.4.3.4 / §7.4.3.5 state the ranges of `sps_num_subpics_minus1`
+/// and `pps_num_slices_in_pic_minus1` as `0..=MaxSlicesPerAu − 1`.
+pub fn max_slices_per_au(general_level_idc: u8) -> Option<u32> {
+    match general_level_idc {
+        16 | 32 => Some(16),
+        35 => Some(20),
+        48 => Some(30),
+        51 => Some(40),
+        64 | 67 => Some(75),
+        80 | 83 | 86 => Some(200),
+        96 | 99 | 102 => Some(600),
+        105 => Some(1000),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

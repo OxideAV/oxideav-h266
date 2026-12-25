@@ -698,6 +698,9 @@ pub fn parse_sps(rbsp: &[u8]) -> Result<SeqParameterSet> {
             sps_pic_width_max_in_luma_samples,
             sps_pic_height_max_in_luma_samples,
             ctb_size_y,
+            profile_tier_level
+                .as_ref()
+                .and_then(|ptl| crate::ptl::max_slices_per_au(ptl.general_level_idc)),
         )?)
     } else {
         None
@@ -1063,15 +1066,33 @@ fn parse_subpic_info(
     pic_width_max: u32,
     pic_height_max: u32,
     ctb_size_y: u32,
+    max_slices_per_au: Option<u32>,
 ) -> Result<SubpicInfo> {
     let num_subpics_minus1 = br.ue()?;
-    // §7.4.3.4: sps_num_subpics_minus1 < MaxSlicesPerAu. MaxSlicesPerAu
-    // is profile-dependent but ≤ 600; we accept up to 4095 to stay
-    // forward-compatible without inviting runaway allocation.
-    if num_subpics_minus1 > 4095 {
+    let tmp_width_val = (pic_width_max + ctb_size_y - 1) / ctb_size_y;
+    let tmp_height_val = (pic_height_max + ctb_size_y - 1) / ctb_size_y;
+    // §6.3.1: the subpictures partition the picture and each holds
+    // whole CTUs, so there are at most as many as the picture has
+    // CTUs — whatever the level. (Several entries of a small picture
+    // take no bits at all, so the data length does not bound the
+    // count.)
+    let pic_size_in_ctbs = u64::from(tmp_width_val) * u64::from(tmp_height_val);
+    if u64::from(num_subpics_minus1) >= pic_size_in_ctbs {
         return Err(Error::invalid(format!(
-            "h266 SPS: sps_num_subpics_minus1 out of range ({num_subpics_minus1})"
+            "h266 SPS: sps_num_subpics_minus1 ({num_subpics_minus1}) does not fit a picture of \
+             {tmp_width_val}x{tmp_height_val} CTUs"
         )));
+    }
+    // §7.4.3.4: sps_num_subpics_minus1 is in 0..=MaxSlicesPerAu − 1
+    // (Table A.2) — checked when the SPS states a level that has such
+    // a limit (level 15.5 has none).
+    if let Some(max) = max_slices_per_au {
+        if num_subpics_minus1 >= max {
+            return Err(Error::invalid(format!(
+                "h266 SPS: sps_num_subpics_minus1 ({num_subpics_minus1}) exceeds MaxSlicesPerAu \
+                 ({max}) of the signalled level"
+            )));
+        }
     }
     let (independent_subpics_flag, subpic_same_size_flag) = if num_subpics_minus1 > 0 {
         (br.u1()? == 1, br.u1()? == 1)
@@ -1081,8 +1102,6 @@ fn parse_subpic_info(
         (true, false)
     };
 
-    let tmp_width_val = (pic_width_max + ctb_size_y - 1) / ctb_size_y;
-    let tmp_height_val = (pic_height_max + ctb_size_y - 1) / ctb_size_y;
     let top_left_x_len = ceil_log2(tmp_width_val);
     let top_left_y_len = ceil_log2(tmp_height_val);
     let width_len = top_left_x_len;
@@ -1129,6 +1148,21 @@ fn parse_subpic_info(
                         "h266 SPS: subpic_same_size_flag => tmpWidthVal / (w0+1) must be > 0",
                     ));
                 }
+                // §7.4.3.4: with sps_subpic_same_size_flag the size
+                // divides the picture and numSubpicCols *
+                // tmpHeightVal / ( sps_subpic_height_minus1[ 0 ] + 1 )
+                // − 1 equals sps_num_subpics_minus1.
+                if !tmp_width_val.is_multiple_of(w0)
+                    || !tmp_height_val.is_multiple_of(h0)
+                    || u64::from(num_subpic_cols) * u64::from(tmp_height_val / h0)
+                        != u64::from(num_subpics_minus1) + 1
+                {
+                    return Err(Error::invalid(format!(
+                        "h266 SPS: {} same-size subpictures of {w0}x{h0} CTUs do not tile a \
+                         picture of {tmp_width_val}x{tmp_height_val} CTUs",
+                        u64::from(num_subpics_minus1) + 1
+                    )));
+                }
             }
             entry.ctu_top_left_x = (i % num_subpic_cols) * w0;
             entry.ctu_top_left_y = (i / num_subpic_cols) * h0;
@@ -1145,6 +1179,10 @@ fn parse_subpic_info(
         }
         subpics.push(entry);
     }
+
+    // §6.3.1 — the subpictures partition the picture: inside it, no
+    // two overlapping, no CTU left out.
+    subpic_ctb_map(&subpics, tmp_width_val, tmp_height_val)?;
 
     let subpic_id_len_minus1 = br.ue()?;
     if subpic_id_len_minus1 > 15 {
@@ -1179,6 +1217,63 @@ fn parse_subpic_info(
         subpic_id_mapping_present_flag,
         subpic_ids,
     })
+}
+
+/// Map from picture-raster CTB address to subpicture index for a
+/// picture of `width_in_ctbs x height_in_ctbs` CTBs.
+///
+/// §6.3.1 makes the division of a picture into subpictures a
+/// partitioning: every subpicture inside the picture, no overlaps, no
+/// gaps. A layout that breaks one of the three is refused; the work is
+/// bounded by the CTB count of the picture whatever the subpicture
+/// count (the fill stops at the first CTB claimed twice).
+#[doc(hidden)]
+pub fn subpic_ctb_map(
+    subpics: &[SubpicEntry],
+    width_in_ctbs: u32,
+    height_in_ctbs: u32,
+) -> Result<Vec<u32>> {
+    const UNASSIGNED: u32 = u32::MAX;
+    let pic_size = width_in_ctbs as usize * height_in_ctbs as usize;
+    if subpics.len() > pic_size {
+        return Err(Error::invalid(format!(
+            "h266 subpictures: {} subpictures on a picture of {width_in_ctbs}x{height_in_ctbs} CTUs",
+            subpics.len()
+        )));
+    }
+    let mut map = vec![UNASSIGNED; pic_size];
+    let mut covered = 0usize;
+    for (i, sp) in subpics.iter().enumerate() {
+        let x0 = u64::from(sp.ctu_top_left_x);
+        let y0 = u64::from(sp.ctu_top_left_y);
+        let x1 = x0 + u64::from(sp.width_minus1) + 1;
+        let y1 = y0 + u64::from(sp.height_minus1) + 1;
+        if x1 > u64::from(width_in_ctbs) || y1 > u64::from(height_in_ctbs) {
+            return Err(Error::invalid(format!(
+                "h266 subpictures: subpicture {i} ({x0}..{x1}, {y0}..{y1}) lies outside the \
+                 {width_in_ctbs}x{height_in_ctbs} CTU picture"
+            )));
+        }
+        for y in y0 as usize..y1 as usize {
+            let row = &mut map[y * width_in_ctbs as usize..][x0 as usize..x1 as usize];
+            for slot in row {
+                if *slot != UNASSIGNED {
+                    return Err(Error::invalid(format!(
+                        "h266 subpictures: subpicture {i} overlaps subpicture {}",
+                        *slot
+                    )));
+                }
+                *slot = i as u32;
+            }
+        }
+        covered += ((x1 - x0) * (y1 - y0)) as usize;
+    }
+    if covered != pic_size {
+        return Err(Error::invalid(format!(
+            "h266 subpictures: the subpictures cover {covered} of {pic_size} CTUs"
+        )));
+    }
+    Ok(map)
 }
 
 /// `dpb_parameters( MaxSubLayersMinus1, subLayerInfoFlag )` — §7.3.4.

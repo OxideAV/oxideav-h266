@@ -343,14 +343,33 @@ pub fn parse_pps(rbsp: &[u8]) -> Result<PicParameterSet> {
         }
         if pps_rect_slice_flag && !pps_single_slice_per_subpic_flag {
             let pps_num_slices_in_pic_minus1 = br.ue()?;
-            // Conformance bound: NumSlicesInPic ≤ MaxSlicesPerAu (600
-            // for the highest defined level). Guard against runaway.
-            if pps_num_slices_in_pic_minus1 > 2047 {
+            // §6.3.1: a rectangular slice holds whole tiles or whole
+            // CTU rows of one tile, and the slices partition the
+            // picture — so there are at most as many as there are CTU
+            // rows of tiles (NumTileColumns * PicHeightInCtbsY),
+            // whatever the level. The level's own limit
+            // (MaxSlicesPerAu, §7.4.3.5) needs the SPS and is checked
+            // when the pair is activated
+            // ([`crate::tile_scan::TileScan::derive`]).
+            let max_slices = u64::from(num_tile_columns) * u64::from(pic_height_ctbs);
+            if u64::from(pps_num_slices_in_pic_minus1) >= max_slices {
                 return Err(Error::invalid(format!(
-                    "h266 PPS: pps_num_slices_in_pic_minus1 out of range ({pps_num_slices_in_pic_minus1})"
+                    "h266 PPS: pps_num_slices_in_pic_minus1 ({pps_num_slices_in_pic_minus1}) does \
+                     not fit {num_tile_columns} tile columns of {pic_height_ctbs} CTU rows"
                 )));
             }
             num_slices_in_pic = pps_num_slices_in_pic_minus1 + 1;
+            // CTUs the slices parsed so far cover. The slices
+            // partition the picture (§6.3.1), so the sum can never
+            // pass PicSizeInCtbsY and ends on it.
+            let pic_size_in_ctbs = u64::from(pic_width_ctbs) * u64::from(pic_height_ctbs);
+            let mut covered_ctbs: u64 = 0;
+            let col_bd: Vec<u32> = std::iter::once(0)
+                .chain(col_width_ctbs.iter().scan(0u32, |acc, w| {
+                    *acc += w;
+                    Some(*acc)
+                }))
+                .collect();
             if num_slices_in_pic > 1 {
                 pps_tile_idx_delta_present_flag = br.u1()? == 1;
             }
@@ -488,6 +507,7 @@ pub fn parse_pps(rbsp: &[u8]) -> Result<PicParameterSet> {
                     }
                     prev_height_minus1 = 0;
                     i += num_in_tile;
+                    covered_ctbs += u64::from(col_width_ctbs[tile_x as usize]) * u64::from(row_h);
                 } else {
                     slice_top_left_tile_idx.push(tile_idx as u32);
                     slice_width_in_tiles.push(slice_w);
@@ -499,6 +519,14 @@ pub fn parse_pps(rbsp: &[u8]) -> Result<PicParameterSet> {
                     slice_height_in_ctus.push(h_ctus);
                     slice_ctb_row_offset_in_tile.push(0);
                     i += 1;
+                    let w_ctus = col_bd[(tile_x + slice_w) as usize] - col_bd[tile_x as usize];
+                    covered_ctbs += u64::from(w_ctus) * u64::from(h_ctus);
+                }
+                if covered_ctbs > pic_size_in_ctbs {
+                    return Err(Error::invalid(format!(
+                        "h266 PPS: the first {i} slices cover {covered_ctbs} CTUs of a picture \
+                         of {pic_size_in_ctbs} (slices overlap)"
+                    )));
                 }
                 // Tile-index advance — keyed on the POST-advance slice
                 // index per the syntax loop.
@@ -518,6 +546,12 @@ pub fn parse_pps(rbsp: &[u8]) -> Result<PicParameterSet> {
                         }
                     }
                 }
+            }
+            if covered_ctbs != pic_size_in_ctbs {
+                return Err(Error::invalid(format!(
+                    "h266 PPS: the {num_slices_in_pic} slices cover {covered_ctbs} of \
+                     {pic_size_in_ctbs} CTUs"
+                )));
             }
         }
         if !pps_rect_slice_flag || pps_single_slice_per_subpic_flag || num_slices_in_pic > 1 {
@@ -759,10 +793,12 @@ fn parse_pps_subpic_id_mapping(
     // partition; otherwise it is inferred to 0.
     let pps_num_subpics_minus1 = if !pps_no_pic_partition_flag {
         let v = br.ue()?;
-        // §A.4.2 caps the picture-wide subpicture count by the CTB
-        // grid (`<= 600`); we accept the conservative spec-wide
-        // upper bound here and let the SPS-side check refine it.
-        if v > 1023 {
+        // §7.4.3.5: equal to sps_num_subpics_minus1 (checked against
+        // the picture's CTU count in the SPS). Here only the count of
+        // distinct `pps_subpic_id` values of the widest ID (16 bits)
+        // bounds it; every ID takes bits, so the data length bounds
+        // the loop below.
+        if v > 65535 {
             return Err(Error::invalid(format!(
                 "h266 PPS: pps_num_subpics_minus1 out of range ({v})"
             )));
@@ -778,7 +814,8 @@ fn parse_pps_subpic_id_mapping(
         )));
     }
     let id_bit_width = pps_subpic_id_len_minus1 + 1;
-    let mut pps_subpic_id: Vec<u32> = Vec::with_capacity((pps_num_subpics_minus1 + 1) as usize);
+    let mut pps_subpic_id: Vec<u32> =
+        Vec::with_capacity((pps_num_subpics_minus1 as usize + 1).min(1024));
     for _ in 0..=pps_num_subpics_minus1 {
         pps_subpic_id.push(br.u(id_bit_width)?);
     }

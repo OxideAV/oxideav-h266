@@ -64,7 +64,25 @@ pub struct TileScan {
     pub subpic_level_slice_idx: Vec<u32>,
     /// eq. 23 — `SubpicIdxForSlice[j]` per picture-level slice index.
     pub subpic_idx_for_slice: Vec<u32>,
+    /// Picture-level slice index per picture-raster CTB address, for
+    /// rectangular slice layouts (empty for raster-scan layouts). The
+    /// slices partition the picture (§6.3.1), so every CTB has exactly
+    /// one.
+    pub ctb_to_slice_idx: Vec<u32>,
+    /// Picture-level slice indices grouped by subpicture, each group
+    /// in increasing order: subpicture `i` owns
+    /// `subpic_slices[subpic_slice_start[i]..subpic_slice_start[i + 1]]`,
+    /// and entry `k` of the group is the slice whose
+    /// `SubpicLevelSliceIdx` is `k`.
+    subpic_slice_start: Vec<u32>,
+    subpic_slices: Vec<u32>,
+    /// §7.4.3.5 eq. 75 — `( SubpicIdVal[ i ], i )` sorted by value
+    /// (empty when the SPS carries no subpicture info).
+    subpic_id_to_idx: Vec<(u32, u32)>,
 }
+
+/// Marks a CTB no slice has claimed yet in the coverage map.
+const NO_SLICE: u32 = u32::MAX;
 
 impl TileScan {
     /// Run the §6.5.1 derivations for a parsed SPS + PPS pair.
@@ -143,11 +161,55 @@ impl TileScan {
             num_slices_in_subpic: Vec::new(),
             subpic_level_slice_idx: Vec::new(),
             subpic_idx_for_slice: Vec::new(),
+            ctb_to_slice_idx: Vec::new(),
+            subpic_slice_start: Vec::new(),
+            subpic_slices: Vec::new(),
+            subpic_id_to_idx: Vec::new(),
         };
+        let pic_size_in_ctbs = pic_w_ctbs as usize * pic_h_ctbs as usize;
+
+        // §6.3.1 — the subpictures partition the picture: the CTB →
+        // subpicture map both checks that and turns eq. 23 into one
+        // lookup per slice.
+        let subpic_of_ctb: Option<Vec<u32>> = match sps.subpic_info.as_ref() {
+            Some(info) if scan.rect_slices => Some(crate::sps::subpic_ctb_map(
+                &info.subpics,
+                pic_w_ctbs,
+                pic_h_ctbs,
+            )?),
+            _ => None,
+        };
+
+        // §7.4.3.5: pps_num_slices_in_pic_minus1 is in
+        // 0..=MaxSlicesPerAu − 1 (Table A.2) — checked when the SPS
+        // states a level that has such a limit.
+        if let (Some(part), Some(ptl)) = (&pps.partition, &sps.profile_tier_level) {
+            if let Some(max) = crate::ptl::max_slices_per_au(ptl.general_level_idc) {
+                if scan.rect_slices
+                    && !pps.pps_single_slice_per_subpic_flag
+                    && part.num_slices_in_pic > max
+                {
+                    return Err(Error::invalid(format!(
+                        "h266 tile scan: {} slices in the picture exceed MaxSlicesPerAu ({max}) \
+                         of the signalled level",
+                        part.num_slices_in_pic
+                    )));
+                }
+            }
+        }
 
         // CtbAddrInSlice — rectangular layouts only.
         if scan.rect_slices {
+            scan.ctb_to_slice_idx = vec![NO_SLICE; pic_size_in_ctbs];
             scan.derive_rect_slices(sps, pps)?;
+            // §6.3.1 — the slices partition the picture. Overlaps were
+            // refused as they appeared; a CTB left out shows here.
+            let covered: usize = scan.ctb_addr_in_slice.iter().map(Vec::len).sum();
+            if covered != pic_size_in_ctbs {
+                return Err(Error::invalid(format!(
+                    "h266 tile scan: the slices cover {covered} of {pic_size_in_ctbs} CTUs"
+                )));
+            }
         }
 
         // eq. 23 — NumSlicesInSubpic[] / SubpicLevelSliceIdx[] /
@@ -156,29 +218,20 @@ impl TileScan {
         // layouts have no picture-level slice index (§3.103) — the
         // lists collapse to the single-subpic shape.
         let n_slices = scan.ctb_addr_in_slice.len().max(1);
-        match sps.subpic_info.as_ref() {
-            Some(info) if scan.rect_slices => {
+        match (sps.subpic_info.as_ref(), subpic_of_ctb) {
+            (Some(info), Some(subpic_of_ctb)) => {
                 let n_subpics = info.subpics.len();
                 scan.num_slices_in_subpic = vec![0; n_subpics];
                 scan.subpic_level_slice_idx = vec![0; n_slices];
                 scan.subpic_idx_for_slice = vec![0; n_slices];
-                for (i, sp) in info.subpics.iter().enumerate() {
-                    for j in 0..scan.ctb_addr_in_slice.len() {
-                        let first = *scan.ctb_addr_in_slice[j].first().ok_or_else(|| {
-                            Error::invalid("h266 tile scan: empty CtbAddrInSlice entry")
-                        })?;
-                        let pos_x = first % scan.pic_width_in_ctbs;
-                        let pos_y = first / scan.pic_width_in_ctbs;
-                        if pos_x >= sp.ctu_top_left_x
-                            && pos_x < sp.ctu_top_left_x + sp.width_minus1 + 1
-                            && pos_y >= sp.ctu_top_left_y
-                            && pos_y < sp.ctu_top_left_y + sp.height_minus1 + 1
-                        {
-                            scan.subpic_idx_for_slice[j] = i as u32;
-                            scan.subpic_level_slice_idx[j] = scan.num_slices_in_subpic[i];
-                            scan.num_slices_in_subpic[i] += 1;
-                        }
-                    }
+                for j in 0..scan.ctb_addr_in_slice.len() {
+                    let first = *scan.ctb_addr_in_slice[j].first().ok_or_else(|| {
+                        Error::invalid("h266 tile scan: empty CtbAddrInSlice entry")
+                    })?;
+                    let i = subpic_of_ctb[first as usize] as usize;
+                    scan.subpic_idx_for_slice[j] = i as u32;
+                    scan.subpic_level_slice_idx[j] = scan.num_slices_in_subpic[i];
+                    scan.num_slices_in_subpic[i] += 1;
                 }
             }
             _ => {
@@ -187,18 +240,81 @@ impl TileScan {
                 scan.subpic_idx_for_slice = vec![0; n_slices];
             }
         }
+
+        // Slices grouped by subpicture (a counting sort over eq. 23),
+        // so `( CurrSubpicIdx, sh_slice_address )` resolves in one
+        // step.
+        let mut start = Vec::with_capacity(scan.num_slices_in_subpic.len() + 1);
+        let mut acc = 0u32;
+        start.push(0);
+        for n in &scan.num_slices_in_subpic {
+            acc += n;
+            start.push(acc);
+        }
+        let mut grouped = vec![0u32; n_slices];
+        for j in 0..n_slices {
+            let i = scan.subpic_idx_for_slice[j] as usize;
+            grouped[(start[i] + scan.subpic_level_slice_idx[j]) as usize] = j as u32;
+        }
+        scan.subpic_slice_start = start;
+        scan.subpic_slices = grouped;
+
+        // §7.4.3.5 eq. 75 — SubpicIdVal[ i ]: the PPS mapping when
+        // present, else the SPS one, else the index itself.
+        if let Some(info) = sps.subpic_info.as_ref() {
+            let n = info.num_subpics_minus1 as usize + 1;
+            let explicit: Option<&[u32]> = if info.subpic_id_mapping_explicitly_signalled_flag {
+                Some(if pps.pps_subpic_id_mapping_present_flag {
+                    pps.subpic_id_mapping
+                        .as_ref()
+                        .map(|m| m.pps_subpic_id.as_slice())
+                        .unwrap_or(&[])
+                } else {
+                    info.subpic_ids.as_slice()
+                })
+            } else {
+                None
+            };
+            let mut ids: Vec<(u32, u32)> = match explicit {
+                Some(vals) => vals
+                    .iter()
+                    .take(n)
+                    .enumerate()
+                    .map(|(i, v)| (*v, i as u32))
+                    .collect(),
+                None => (0..n as u32).map(|i| (i, i)).collect(),
+            };
+            ids.sort_unstable();
+            scan.subpic_id_to_idx = ids;
+        }
         Ok(scan)
+    }
+
+    /// `CurrSubpicIdx` for a `sh_subpic_id` (§7.4.8: the index `i`
+    /// with `SubpicIdVal[ i ]` equal to it; the lowest such index
+    /// should a stream repeat a value). `None` when no subpicture has
+    /// that ID.
+    pub fn subpic_idx_for_id(&self, sh_subpic_id: u32) -> Option<u32> {
+        let at = self
+            .subpic_id_to_idx
+            .partition_point(|(id, _)| *id < sh_subpic_id);
+        match self.subpic_id_to_idx.get(at) {
+            Some((id, idx)) if *id == sh_subpic_id => Some(*idx),
+            _ => None,
+        }
     }
 
     /// Map a `(CurrSubpicIdx, sh_slice_address)` pair to the
     /// picture-level slice index (§7.4.8: for rectangular layouts the
     /// slice address is the subpicture-level slice index).
     pub fn pic_level_slice_idx(&self, curr_subpic_idx: u32, sh_slice_address: u32) -> Result<u32> {
-        for j in 0..self.subpic_idx_for_slice.len() {
-            if self.subpic_idx_for_slice[j] == curr_subpic_idx
-                && self.subpic_level_slice_idx[j] == sh_slice_address
-            {
-                return Ok(j as u32);
+        let i = curr_subpic_idx as usize;
+        if let (Some(&from), Some(&to)) = (
+            self.subpic_slice_start.get(i),
+            self.subpic_slice_start.get(i + 1),
+        ) {
+            if sh_slice_address < to - from {
+                return Ok(self.subpic_slices[(from + sh_slice_address) as usize]);
             }
         }
         Err(Error::invalid(format!(
@@ -208,33 +324,72 @@ impl TileScan {
 
     /// `AddCtbsToSlice` (eq. 22): append the CTB rectangle
     /// `[start_x, stop_x) × [start_y, stop_y)` (CTB units) to slice
-    /// `slice_idx` in raster order.
-    fn add_ctbs_to_slice(&mut self, slice_idx: usize, sx: u32, ex: u32, sy: u32, ey: u32) {
-        while self.ctb_addr_in_slice.len() <= slice_idx {
-            self.ctb_addr_in_slice.push(Vec::new());
+    /// `slice_idx` in raster order. A CTB another slice (or this one)
+    /// already holds is refused — the slices partition the picture
+    /// (§6.3.1) — which also bounds the summed list lengths by the
+    /// picture's CTB count.
+    fn add_ctbs_to_slice(
+        &mut self,
+        slice_idx: usize,
+        sx: u32,
+        ex: u32,
+        sy: u32,
+        ey: u32,
+    ) -> Result<()> {
+        if ex > self.pic_width_in_ctbs || ey > self.pic_height_in_ctbs {
+            return Err(Error::invalid(
+                "h266 tile scan: slice rectangle outside the picture",
+            ));
         }
+        let list = &mut self.ctb_addr_in_slice[slice_idx];
+        list.reserve((ex.saturating_sub(sx) as usize) * (ey.saturating_sub(sy) as usize));
         for ctb_y in sy..ey {
             for ctb_x in sx..ex {
-                self.ctb_addr_in_slice[slice_idx].push(ctb_y * self.pic_width_in_ctbs + ctb_x);
+                let addr = ctb_y * self.pic_width_in_ctbs + ctb_x;
+                let slot = &mut self.ctb_to_slice_idx[addr as usize];
+                if *slot != NO_SLICE {
+                    return Err(Error::invalid(format!(
+                        "h266 tile scan: slice {slice_idx} overlaps slice {} at CTU {addr}",
+                        *slot
+                    )));
+                }
+                *slot = slice_idx as u32;
+                list.push(addr);
             }
         }
+        Ok(())
+    }
+
+    /// Size `ctb_addr_in_slice` for `n` slices — never more than the
+    /// picture has CTBs (§6.3.1: a slice holds at least one).
+    fn start_slices(&mut self, n: usize) -> Result<()> {
+        if n == 0 || n > self.ctb_to_slice_idx.len() {
+            return Err(Error::invalid(format!(
+                "h266 tile scan: {n} slices on a picture of {} CTUs",
+                self.ctb_to_slice_idx.len()
+            )));
+        }
+        self.ctb_addr_in_slice = vec![Vec::new(); n];
+        Ok(())
     }
 
     fn derive_rect_slices(&mut self, sps: &SeqParameterSet, pps: &PicParameterSet) -> Result<()> {
         let Some(part) = &pps.partition else {
             // No partition block: one slice = one tile = the picture.
-            self.add_ctbs_to_slice(0, 0, self.pic_width_in_ctbs, 0, self.pic_height_in_ctbs);
+            self.start_slices(1)?;
+            self.add_ctbs_to_slice(0, 0, self.pic_width_in_ctbs, 0, self.pic_height_in_ctbs)?;
             return Ok(());
         };
         if pps.pps_single_slice_per_subpic_flag {
             if !sps.sps_subpic_info_present_flag {
                 // One slice covering the whole picture, CTBs in TILE
                 // scan order (the spec's j/i tile loops).
+                self.start_slices(1)?;
                 for j in 0..self.num_tile_rows as usize {
                     for i in 0..self.num_tile_columns as usize {
                         let (sx, ex) = (self.tile_col_bd_val[i], self.tile_col_bd_val[i + 1]);
                         let (sy, ey) = (self.tile_row_bd_val[j], self.tile_row_bd_val[j + 1]);
-                        self.add_ctbs_to_slice(0, sx, ex, sy, ey);
+                        self.add_ctbs_to_slice(0, sx, ex, sy, ey)?;
                     }
                 }
                 return Ok(());
@@ -244,6 +399,7 @@ impl TileScan {
             let info = sps.subpic_info.as_ref().ok_or_else(|| {
                 Error::invalid("h266 tile scan: sps_subpic_info_present_flag without subpic info")
             })?;
+            self.start_slices(info.subpics.len())?;
             for (i, sp) in info.subpics.iter().enumerate() {
                 let left_x = sp.ctu_top_left_x;
                 let right_x = left_x + sp.width_minus1;
@@ -276,7 +432,7 @@ impl TileScan {
                         left_x + sp.width_minus1 + 1,
                         top_y,
                         top_y + sp.height_minus1 + 1,
-                    );
+                    )?;
                 } else {
                     let tile_x = self.ctb_to_tile_col_idx[left_x as usize] as usize;
                     let tile_y = top_tile_row;
@@ -290,7 +446,7 @@ impl TileScan {
                                 self.tile_row_bd_val[tile_y + j],
                                 self.tile_row_bd_val[tile_y + j + 1],
                             );
-                            self.add_ctbs_to_slice(i, sx, ex, sy, ey);
+                            self.add_ctbs_to_slice(i, sx, ex, sy, ey)?;
                         }
                     }
                 }
@@ -312,6 +468,7 @@ impl TileScan {
                 "h266 tile scan: PPS per-slice geometry arrays inconsistent",
             ));
         }
+        self.start_slices(n)?;
         for i in 0..n {
             let tile_idx = part.slice_top_left_tile_idx[i];
             let tile_x = (tile_idx % self.num_tile_columns) as usize;
@@ -342,7 +499,7 @@ impl TileScan {
                     self.tile_col_bd_val[tile_x + 1],
                     sy,
                     ey,
-                );
+                )?;
             } else {
                 for j in 0..h_tiles {
                     for k in 0..w_tiles {
@@ -354,7 +511,7 @@ impl TileScan {
                             self.tile_row_bd_val[tile_y + j],
                             self.tile_row_bd_val[tile_y + j + 1],
                         );
-                        self.add_ctbs_to_slice(i, sx, ex, sy, ey);
+                        self.add_ctbs_to_slice(i, sx, ex, sy, ey)?;
                     }
                 }
             }
@@ -546,25 +703,184 @@ mod tests {
         all.sort_unstable();
         assert_eq!(all, (0..32).collect::<Vec<u32>>());
 
-        // Sub-tile-height subpicture: 2 CTU rows of the 3-row top-left
-        // tile → the CTU-row arm (rows 0..2, columns 0..5).
+        // Sub-tile-height subpictures: the 3-row top-left tile split
+        // into a 2-row and a 1-row subpicture → the CTU-row arm
+        // (rows 0..2 and row 2, columns 0..5); the other two cover the
+        // bottom-left tile and the right tile column.
         let (mut sps2, pps2) = sps_pps_8x4_ctbs();
         sps2.sps_subpic_info_present_flag = true;
+        let rect = |x: u32, y: u32, w: u32, h: u32| SubpicEntry {
+            ctu_top_left_x: x,
+            ctu_top_left_y: y,
+            width_minus1: w - 1,
+            height_minus1: h - 1,
+            ..Default::default()
+        };
         sps2.subpic_info = Some(SubpicInfo {
-            num_subpics_minus1: 0,
-            subpics: vec![SubpicEntry {
-                ctu_top_left_x: 0,
-                ctu_top_left_y: 0,
-                width_minus1: 4,
-                height_minus1: 1,
-                ..Default::default()
-            }],
+            num_subpics_minus1: 3,
+            subpics: vec![
+                rect(0, 0, 5, 2),
+                rect(0, 2, 5, 1),
+                rect(0, 3, 5, 1),
+                rect(5, 0, 3, 4),
+            ],
             ..Default::default()
         });
         let scan2 = TileScan::derive(&sps2, &pps2).unwrap();
         assert_eq!(scan2.ctb_addr_in_slice[0].len(), 10);
         assert_eq!(&scan2.ctb_addr_in_slice[0][..5], &[0, 1, 2, 3, 4]);
         assert_eq!(&scan2.ctb_addr_in_slice[0][5..], &[8, 9, 10, 11, 12]);
+        assert_eq!(scan2.ctb_addr_in_slice[1], vec![16, 17, 18, 19, 20]);
+        assert_eq!(scan2.ctb_addr_in_slice[2], vec![24, 25, 26, 27, 28]);
+        assert_eq!(scan2.ctb_addr_in_slice[3].len(), 12);
+        // eq. 23 and its inverse: one slice per subpicture.
+        assert_eq!(scan2.num_slices_in_subpic, vec![1, 1, 1, 1]);
+        assert_eq!(scan2.subpic_idx_for_slice, vec![0, 1, 2, 3]);
+        for i in 0..4 {
+            assert_eq!(scan2.pic_level_slice_idx(i, 0).unwrap(), i);
+            assert!(scan2.pic_level_slice_idx(i, 1).is_err());
+            assert_eq!(scan2.subpic_idx_for_id(i), Some(i));
+        }
+        assert_eq!(scan2.subpic_idx_for_id(4), None);
+        assert!(scan2.pic_level_slice_idx(4, 0).is_err());
+    }
+
+    /// §6.3.1 — subpictures and slices partition the picture. A layout
+    /// with a gap, an overlap, or a rectangle outside the picture is
+    /// refused, each with its own message.
+    #[test]
+    fn layouts_that_do_not_partition_the_picture_are_refused() {
+        use crate::sps::{SubpicEntry, SubpicInfo};
+        let rect = |x: u32, y: u32, w: u32, h: u32| SubpicEntry {
+            ctu_top_left_x: x,
+            ctu_top_left_y: y,
+            width_minus1: w - 1,
+            height_minus1: h - 1,
+            ..Default::default()
+        };
+        let derive_with = |subpics: Vec<SubpicEntry>| {
+            let (mut sps, pps) = sps_pps_8x4_ctbs();
+            sps.sps_subpic_info_present_flag = true;
+            sps.subpic_info = Some(SubpicInfo {
+                num_subpics_minus1: subpics.len() as u32 - 1,
+                subpics,
+                ..Default::default()
+            });
+            TileScan::derive(&sps, &pps)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        };
+        let gap = derive_with(vec![rect(0, 0, 5, 4)]).unwrap_err();
+        assert!(gap.contains("cover 20 of 32"), "{gap}");
+        let overlap = derive_with(vec![rect(0, 0, 8, 4), rect(5, 0, 3, 4)]).unwrap_err();
+        assert!(overlap.contains("overlaps subpicture 0"), "{overlap}");
+        let outside = derive_with(vec![rect(0, 0, 5, 4), rect(5, 0, 4, 4)]).unwrap_err();
+        assert!(outside.contains("outside"), "{outside}");
+        // Thousands of whole-picture subpictures: refused on the count
+        // alone, before any rectangle is looked at.
+        let many = derive_with(vec![rect(0, 0, 8, 4); 4096]).unwrap_err();
+        assert!(many.contains("4096 subpictures"), "{many}");
+
+        // Explicit slices: two slices on the same tile, and a slice
+        // list that leaves a tile out.
+        let slices = |top_left: Vec<u32>| {
+            let (sps, mut pps) = sps_pps_8x4_ctbs();
+            pps.pps_single_slice_per_subpic_flag = false;
+            let p = pps.partition.as_mut().unwrap();
+            let n = top_left.len();
+            p.num_slices_in_pic = n as u32;
+            p.slice_height_in_ctus = top_left.iter().map(|t| [3, 3, 1, 1][*t as usize]).collect();
+            p.slice_top_left_tile_idx = top_left;
+            p.slice_width_in_tiles = vec![1; n];
+            p.slice_height_in_tiles = vec![1; n];
+            p.slice_ctb_row_offset_in_tile = vec![0; n];
+            TileScan::derive(&sps, &pps)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        };
+        assert!(slices(vec![0, 1, 2, 3]).is_ok());
+        let twice = slices(vec![0, 1, 0, 3]).unwrap_err();
+        assert!(twice.contains("slice 2 overlaps slice 0"), "{twice}");
+        let short = slices(vec![0, 1, 2]).unwrap_err();
+        assert!(short.contains("cover 29 of 32"), "{short}");
+        let absurd = slices(vec![0; 33]).unwrap_err();
+        assert!(absurd.contains("33 slices"), "{absurd}");
+    }
+
+    /// eq. 23 through the CTB → subpicture map: two subpictures (the
+    /// tile columns) over four one-tile slices give each subpicture
+    /// two slices, and `( CurrSubpicIdx, sh_slice_address )` resolves
+    /// to the picture-level index; the Table A.2 slice limit of the
+    /// SPS level applies to the pair.
+    #[test]
+    fn slices_group_by_subpicture_and_respect_the_level() {
+        use crate::sps::{SubpicEntry, SubpicInfo};
+        let (mut sps, mut pps) = sps_pps_8x4_ctbs();
+        sps.sps_subpic_info_present_flag = true;
+        sps.subpic_info = Some(SubpicInfo {
+            num_subpics_minus1: 1,
+            subpics: vec![
+                SubpicEntry {
+                    width_minus1: 4,
+                    height_minus1: 3,
+                    ..Default::default()
+                },
+                SubpicEntry {
+                    ctu_top_left_x: 5,
+                    width_minus1: 2,
+                    height_minus1: 3,
+                    ..Default::default()
+                },
+            ],
+            subpic_id_mapping_explicitly_signalled_flag: true,
+            subpic_id_mapping_present_flag: true,
+            subpic_ids: vec![40, 7],
+            ..Default::default()
+        });
+        pps.pps_single_slice_per_subpic_flag = false;
+        {
+            let p = pps.partition.as_mut().unwrap();
+            p.num_slices_in_pic = 4;
+            // Tile order 0, 2 (left column) then 1, 3 (right column).
+            p.slice_top_left_tile_idx = vec![0, 2, 1, 3];
+            p.slice_width_in_tiles = vec![1; 4];
+            p.slice_height_in_tiles = vec![1; 4];
+            p.slice_height_in_ctus = vec![3, 1, 3, 1];
+            p.slice_ctb_row_offset_in_tile = vec![0; 4];
+        }
+        let scan = TileScan::derive(&sps, &pps).unwrap();
+        assert_eq!(scan.num_slices_in_subpic, vec![2, 2]);
+        assert_eq!(scan.subpic_idx_for_slice, vec![0, 0, 1, 1]);
+        assert_eq!(scan.subpic_level_slice_idx, vec![0, 1, 0, 1]);
+        assert_eq!(scan.pic_level_slice_idx(0, 1).unwrap(), 1);
+        assert_eq!(scan.pic_level_slice_idx(1, 0).unwrap(), 2);
+        assert_eq!(scan.pic_level_slice_idx(1, 1).unwrap(), 3);
+        assert!(scan.pic_level_slice_idx(1, 2).is_err());
+        assert_eq!(scan.subpic_idx_for_id(40), Some(0));
+        assert_eq!(scan.subpic_idx_for_id(7), Some(1));
+        assert_eq!(scan.subpic_idx_for_id(0), None);
+        assert_eq!(scan.ctb_to_slice_idx[0], 0);
+        assert_eq!(scan.ctb_to_slice_idx[24], 1);
+        assert_eq!(scan.ctb_to_slice_idx[5], 2);
+        assert_eq!(scan.ctb_to_slice_idx[31], 3);
+
+        // Level 1.0 allows 16 slices per AU, so four pass …
+        let mut ptl = crate::ptl::ProfileTierLevel::default();
+        ptl.general_level_idc = 16;
+        sps.profile_tier_level = Some(ptl.clone());
+        assert!(TileScan::derive(&sps, &pps).is_ok());
+        // … and a hand-made limit check: 17 would not (the parser
+        // could not even produce them on four tiles, so the count is
+        // forced here).
+        pps.partition.as_mut().unwrap().num_slices_in_pic = 17;
+        let e = TileScan::derive(&sps, &pps).unwrap_err().to_string();
+        assert!(e.contains("MaxSlicesPerAu (16)"), "{e}");
+        // Level 15.5 has no limit: the same count then fails only on
+        // the inconsistent geometry arrays.
+        ptl.general_level_idc = 255;
+        sps.profile_tier_level = Some(ptl);
+        let e = TileScan::derive(&sps, &pps).unwrap_err().to_string();
+        assert!(e.contains("geometry arrays inconsistent"), "{e}");
     }
 
     /// Explicit rectangular slices from PPS-derived geometry: a 2x2
