@@ -4,6 +4,57 @@ All notable changes to this crate are recorded here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Picture partitioning layouts are checked against the standard's own
+  limits, and a slice header no longer pays for the layout of the whole
+  picture (OxideAV/oxideav-h266#13).
+  - SPS: the subpictures must partition the picture (§6.3.1) — at most
+    as many as the picture has CTUs, each inside it, no two
+    overlapping, no CTU left out; with `sps_subpic_same_size_flag` the
+    size must divide the picture and the count must match the grid
+    (§7.4.3.4). `sps_num_subpics_minus1` is also held to
+    `MaxSlicesPerAu − 1` of the level the SPS states (Table A.2; level
+    15.5 and an SPS without a level have no such limit).
+  - PPS: at most one rectangular slice per CTU row of a tile, and the
+    slices must cover the picture exactly once — a slice list that
+    revisits tiles is refused as soon as the covered CTUs pass the
+    picture size. `pps_num_slices_in_pic_minus1` is held to the level's
+    `MaxSlicesPerAu − 1` when the PPS is activated against its SPS.
+  - The fixed caps of 4096 subpictures and 2048 slices are gone: a
+    large picture may carry as many as its CTUs (and its level) allow.
+    A 4096x4096 picture with 16384 one-CTU slices parses; before, a PPS
+    with more than 2048 slices was refused.
+  - The stream decoder derives the §6.5.1 layout (tile grid, CTB lists
+    of the slices, slice ↔ subpicture tables) once per SPS + PPS pair
+    and keeps it until one of them is replaced; slice headers and the
+    CTU walk of every slice share it. The PPS is checked against its
+    SPS before the derivation, and a refused pair keeps its error, so
+    further slices referring to it cost a table lookup. A parameter set
+    that arrives again unchanged (as at every random access point)
+    leaves the layouts in place.
+  - `SubpicIdxForSlice` / `NumSlicesInSubpic` (eq. 23) come from a CTB
+    → subpicture map (one lookup per slice instead of a comparison
+    with every subpicture); `sh_subpic_id` and `sh_slice_address`
+    resolve through sorted / grouped tables instead of scans.
+  - Measured (release, one thread, Apple M5 Max under other load): the reported
+    stream (64x32 picture, 4096 subpictures, 2048 slices) took 11.4 ms
+    per slice NAL and is now refused at its SPS; on a conforming
+    45x45-CTU picture with 2025 slices a slice NAL went from 105 µs to
+    0.2 µs, and stays at 0.2 µs with 16384 slices. The stream decoder
+    allocates 1.7 kB per slice NAL whatever the layout size. Whole
+    decodes of the staged multi-slice streams (`SLICES_A_3`,
+    `SUBPIC_C_1`, `TILE_A_2`) are unchanged within the noise of the
+    measurement: their layouts were small next to the slice data.
+
+### Added
+
+- `slice_header::parse_slice_header_stateful_with_scan` parses a slice
+  header against a layout the caller derived once;
+  `parse_slice_header_stateful` keeps deriving it per call.
+- `benches/throughput.rs` mode `layout`: slice-header cost over
+  hand-written partitioning layouts.
+
 ## [0.0.13](https://github.com/OxideAV/oxideav-h266/compare/v0.0.12...v0.0.13) - 2026-12-13
 
 ### Other

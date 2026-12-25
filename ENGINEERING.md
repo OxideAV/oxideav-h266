@@ -67,6 +67,18 @@ A streaming `oxideav_core::Decoder` over `stream::StreamDecoder`:
   `registry_decode`, `encode_roundtrip`, `vui_sei` under the daily
   `Fuzz` workflow; `tests/fuzz_regressions.rs` replays every input the
   workflow ever crashed on).
+* **Partitioning limits** — subpictures and rectangular slices are
+  held to what the standard allows for the picture, not to fixed caps:
+  they partition it (§6.3.1), so neither outnumbers its CTUs, overlaps
+  or leaves a CTU out, and both counts stay within `MaxSlicesPerAu` of
+  the level the SPS states (§7.4.3.4 / §7.4.3.5, Table A.2; none at
+  level 15.5 or without a level). The stream decoder derives the §6.5.1
+  layout (`tile_scan::TileScan`) once per SPS + PPS pair, after the
+  PPS-against-SPS checks, and keeps it — or the error — until one of
+  the two is replaced; a slice header then costs its own syntax
+  (0.2 µs per slice NAL and 1.7 kB allocated with 256 or with 16384
+  slices in the picture; `cargo bench --bench throughput -- layout`,
+  `tests/partition_layout.rs`).
 
 `tests/registry_decoder.rs` runs **every staged JVET conformance stream
 through the registry** one packet per access unit (and a sample as
