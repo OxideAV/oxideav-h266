@@ -22,6 +22,15 @@
 //!   (default: the encoder's); prints the frames per second of the P
 //!   pictures (the IDR picture is timed apart) and the stream size.
 //!
+//! * `layout` times slice-header parsing over hand-written picture
+//!   partitioning layouts (no corpus needed): the two-CTB picture
+//!   with 4096 subpictures and 2048 slices of
+//!   OxideAV/oxideav-h266#13, and conforming grids in which every CTB
+//!   is a tile and a slice (16x16, 45x45, 64x64 and 128x128 CTBs). It prints
+//!   the time per slice NAL handed to `StreamDecoder::push_nal` (the
+//!   slice header parse; the picture is decoded later) and the time
+//!   of a stand-alone `parse_slice_header_stateful` call.
+//!
 //! Environment: `H266_BENCH_THREADS` (default 1) is handed to the
 //! codec as its `ExecutionContext` worker budget; `H266_BENCH_REPS`
 //! (default 3) is the number of timed repetitions the median is taken
@@ -35,6 +44,9 @@ use oxideav_core::{
     CodecId, CodecOptions, CodecParameters, Error, ExecutionContext, Frame, Packet, PixelFormat,
     TimeBase, VideoFrame, VideoPlane,
 };
+
+#[path = "../tests/common/partition_streams.rs"]
+mod partition_streams;
 
 fn env_usize(name: &str, default: usize) -> usize {
     std::env::var(name)
@@ -312,6 +324,129 @@ fn bench_video(threads: usize, reps: usize) {
     }
 }
 
+/// Time per slice NAL through `StreamDecoder::push_nal` and per
+/// stand-alone slice-header parse for one parameter-set pair.
+fn bench_layout_case(name: &str, sps_rbsp: &[u8], pps_rbsp: &[u8], slices: &[Vec<u8>]) {
+    use oxideav_h266::nal::NalUnitType;
+    use oxideav_h266::slice_header::{PhState, parse_slice_header_stateful};
+    use oxideav_h266::stream::StreamDecoder;
+    use partition_streams::nal;
+
+    let mut dec = StreamDecoder::new();
+    let mut sink = |_p: oxideav_h266::stream::DecodedPicture| {};
+    let t = Instant::now();
+    let sps_ok = dec
+        .push_nal(&nal(NalUnitType::SpsNut, sps_rbsp), &mut sink)
+        .map_err(|e| e.to_string());
+    let pps_ok = dec
+        .push_nal(&nal(NalUnitType::PpsNut, pps_rbsp), &mut sink)
+        .map_err(|e| e.to_string());
+    let ps_time = t.elapsed();
+    let nals: Vec<Vec<u8>> = slices
+        .iter()
+        .map(|rbsp| nal(NalUnitType::IdrNLp, rbsp))
+        .collect();
+    let t = Instant::now();
+    let mut accepted = 0usize;
+    let mut first_err = None;
+    for n in &nals {
+        match dec.push_nal(n, &mut sink) {
+            Ok(()) => accepted += 1,
+            Err(e) => {
+                first_err.get_or_insert(e.to_string());
+            }
+        }
+    }
+    let stream_time = t.elapsed();
+
+    // Stand-alone parser on the same headers (parameter sets parsed
+    // directly; skipped when they are refused).
+    let direct = match (
+        oxideav_h266::sps::parse_sps(sps_rbsp),
+        oxideav_h266::pps::parse_pps(pps_rbsp),
+    ) {
+        (Ok(sps), Ok(pps)) => {
+            let ph_state = PhState {
+                nal_unit_type: NalUnitType::IdrNLp,
+                ..Default::default()
+            };
+            let probe = slices.len().min(64);
+            let t = Instant::now();
+            let mut ok = 0usize;
+            for rbsp in &slices[..probe] {
+                // Later slices carry no picture header; the first
+                // one's (intra-only) state equals the default.
+                ok += parse_slice_header_stateful(rbsp, &sps, &pps, &ph_state).is_ok() as usize;
+            }
+            Some((t.elapsed() / probe as u32, ok, probe))
+        }
+        _ => None,
+    };
+    println!(
+        "| {name} | {} | {:.3} | {:.3} | {accepted} | {} | {} |",
+        slices.len(),
+        ps_time.as_secs_f64() * 1e3,
+        stream_time.as_secs_f64() * 1e6 / slices.len() as f64,
+        match direct {
+            Some((d, ok, probe)) => format!("{:.3} ({ok}/{probe} ok)", d.as_secs_f64() * 1e6),
+            None => "-".into(),
+        },
+        match (&sps_ok, &pps_ok, &first_err) {
+            (Err(e), _, _) => format!("SPS refused: {e}"),
+            (_, Err(e), _) => format!("PPS refused: {e}"),
+            (_, _, Some(e)) => format!("slice refused: {e}"),
+            _ => "accepted".into(),
+        }
+    );
+}
+
+fn bench_layout() {
+    use partition_streams::{
+        ceil_log2, grid_layout, idr_slice_rbsp, subpic_id_bits, tiny_picture_many_partitions,
+    };
+    println!(
+        "| layout | slice NALs | SPS+PPS ms | push_nal us/slice | accepted | \
+         stand-alone parse us/slice | outcome |"
+    );
+    // OxideAV/oxideav-h266#13: 20 pictures of two slices each.
+    {
+        let (subpics, slices) = (4096u32, 2048u32);
+        let (sps, pps) = tiny_picture_many_partitions(subpics, slices);
+        let nals: Vec<Vec<u8>> = (0..40u32)
+            .map(|i| {
+                idr_slice_rbsp(
+                    i % 2 == 0,
+                    i / 2,
+                    Some((subpics - 1, subpic_id_bits(subpics))),
+                    (i % 2, ceil_log2(slices)),
+                    &[0x80, 0x00],
+                )
+            })
+            .collect();
+        bench_layout_case("64x32, 4096 subpics, 2048 slices", &sps, &pps, &nals);
+    }
+    for (w, h) in [(16u32, 16u32), (45, 45), (64, 64), (128, 128)] {
+        let (sps, pps) = grid_layout(w, h, None);
+        let nals: Vec<Vec<u8>> = (0..w * h)
+            .map(|i| {
+                idr_slice_rbsp(
+                    i == 0,
+                    0,
+                    Some((i / w, subpic_id_bits(h))),
+                    (i % w, ceil_log2(w)),
+                    &[0x80, 0x00],
+                )
+            })
+            .collect();
+        bench_layout_case(
+            &format!("{w}x{h} CTBs, {h} subpics, {} slices", w * h),
+            &sps,
+            &pps,
+            &nals,
+        );
+    }
+}
+
 fn main() {
     // `cargo bench` passes `--bench`; everything else is ours.
     let args: Vec<String> = std::env::args()
@@ -324,6 +459,7 @@ fn main() {
         Some("decode") => bench_decode(args.get(1).map(String::as_str), threads, reps),
         Some("encode") => bench_encode(threads, reps),
         Some("video") => bench_video(threads, reps),
+        Some("layout") => bench_layout(),
         _ => {
             bench_decode(None, threads, reps);
             bench_encode(threads, reps);
