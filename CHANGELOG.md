@@ -4,6 +4,14 @@ All notable changes to this crate are recorded here.
 
 ## [Unreleased]
 
+## [0.0.14](https://github.com/OxideAV/oxideav-h266/compare/v0.0.13...v0.0.14) - 2026-12-25
+
+### Other
+
+- Document the partition layout limits and the per-pair layout cache
+- Test and bench slice-header cost over partition layouts
+- Bound partition layouts by the picture and derive them once per SPS + PPS
+
 ### Fixed
 
 - Picture partitioning layouts are checked against the standard's own
