@@ -37,7 +37,7 @@ The registry accepts Annex B or a `vvcC` record in the codec parameters. For int
 
 ```toml
 [dependencies]
-oxideav-core = "0.1"
+oxideav-core = "0.3"
 oxideav-h266 = "0.0.12"
 ```
 

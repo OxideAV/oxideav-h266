@@ -15,7 +15,7 @@ libfuzzer-sys = "0.4"
 path = ".."
 
 [dependencies.oxideav-core]
-version = "0.1"
+version = "0.3"
 
 [[bin]]
 name = "parse_annexb"
