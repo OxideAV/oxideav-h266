@@ -502,6 +502,8 @@ const EXPECTED_VERDICTS: &[(&str, char)] = &[
     ("ACTPIC_A_3", 'P'),
     ("ACTPIC_B_3", 'P'),
     ("ACTPIC_C_3", 'P'),
+    ("ACT_A_3", 'P'),
+    ("ACT_B_3", 'P'),
     ("DPB_A_2", 'P'),
     ("DPB_B_2", 'P'),
     ("FIELD_A_4", 'P'),

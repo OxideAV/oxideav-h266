@@ -252,8 +252,8 @@ parse is dropped. Every other `payloadType` is reported as
 **The picture hash as a conformance oracle** — independent of the
 `.opl` sidecars, the expected values travel inside the bitstreams:
 `tests/r487_picture_hash.rs` decodes the staged JVET conformance
-streams with the check on. Of the 71 supported streams, 70 carry MD5
-hashes on every picture. All 2,330 match. The 17 pictures in `OPI_A_1`
+streams with the check on. Of the 73 supported streams, 72 carry MD5
+hashes on every picture. All 2,433 match. The 17 pictures in `OPI_A_1`
 are checked against the external output list. The encoder's own hash
 messages (all three methods, every chroma format, 8 and 10 bits, padded
 geometries) verify the same way, and a black-box decoder decodes the
@@ -1097,10 +1097,15 @@ decode end-to-end.
 ## Decoder conformance
 
 The expanded corpus has 86 streams. The direct and registry decoders
-reproduce 71 streams byte for byte against the output lists. Two streams
-require adaptive colour transform, eight require reference picture
-resampling and five require inter-layer references. The tests check the
-specific unsupported tool on each of those 15 streams.
+reproduce 73 streams byte for byte against the output lists. Eight streams
+require reference picture resampling and five require inter-layer
+references. The tests check the specific unsupported tool on each.
+
+All 103 pictures in `ACT_A_3` and `ACT_B_3` match. Adaptive colour
+transform operates on signed residuals in single-tree 4:4:4 blocks.
+The decoder reconstructs all three planes of a transform unit, applies
+the inverse colour transform, then adds predictions and clips. For a
+32-sample transform limit, each tile can also signal transform skip.
 
 For `LTRP_A_3`, all 80 pictures match. The motion field retains each
 reference's long-term status when the picture is decoded. Temporal

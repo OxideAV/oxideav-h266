@@ -28,10 +28,7 @@
 //!   two bypass bins). Mapped to `IntraPredModeC` via Table 20 in the
 //!   caller's derivation step.
 //!
-//! Out of scope (still returns `Error::Unsupported` one layer up):
-//!
-//! * PLT CUs — palette coding (`pred_mode_plt_flag` / palette_coding()).
-//! * ACT — `cu_act_enabled_flag` colour-space conversion.
+//! * Palette coding and single-tree adaptive colour transform signalling.
 //!
 //! The module is intentionally "parse + derive, don't reconstruct" —
 //! [`LeafCuInfo`] captures everything a follow-up round needs to build
@@ -661,6 +658,8 @@ pub struct LeafCuInfo {
     /// `cu_act_enabled_flag`) predicts its chroma with the luma MIP
     /// matrix (§8.4.5.2.1 → §8.4.5.2.2 with `cIdx != 0`).
     pub mip_chroma_direct: bool,
+    /// Single-tree 4:4:4 residuals use the adaptive colour transform.
+    pub cu_act_enabled_flag: bool,
     /// Derived ISP split type.
     pub isp_split: IspSplitType,
     /// `intra_luma_mpm_flag[x0][y0]` (inferred 1 if not present).
@@ -774,6 +773,7 @@ impl Default for LeafCuInfo {
             intra_mip_mode: 0,
             intra_luma_ref_idx: 0,
             mip_chroma_direct: false,
+            cu_act_enabled_flag: false,
             isp_split: IspSplitType::NoSplit,
             intra_luma_mpm_flag: true,
             intra_luma_not_planar_flag: true,
@@ -900,9 +900,8 @@ pub struct InterTu {
     /// `TuCResMode` derivation for THIS TU's chroma pair.
     pub joint_cbcr: bool,
     pub tu_c_res_mode: u8,
-    /// Per-TB `transform_skip_flag[..][1] / [2]` (the luma TB of a
-    /// tiled TU can never satisfy the `MaxTsSize` gate — one dim is
-    /// always the 64-sample `MaxTbSizeY` half).
+    /// Transform skip is possible on all planes for 32-sample tiles.
+    pub transform_skip_luma: bool,
     pub transform_skip_cb: bool,
     pub transform_skip_cr: bool,
     /// Row-major coefficient levels (empty when the CBF is 0).
@@ -930,6 +929,7 @@ pub const INTRA_T_CCLM: u32 = 83;
 /// storage / synchronization processes.
 #[derive(Clone)]
 pub struct LeafCuCtxs {
+    pub cu_act_enabled_flag: Vec<ContextModel>,
     pub intra_bdpcm_luma_flag: Vec<ContextModel>,
     pub intra_bdpcm_luma_dir_flag: Vec<ContextModel>,
     pub intra_bdpcm_chroma_flag: Vec<ContextModel>,
@@ -1166,6 +1166,7 @@ impl LeafCuCtxs {
     /// P / B based on `sh_cabac_init_flag`).
     pub fn init_with_init_type(slice_qp_y: i32, init_type: u8) -> Self {
         Self {
+            cu_act_enabled_flag: init_contexts(SyntaxCtx::CuActEnabledFlag, slice_qp_y),
             intra_bdpcm_luma_flag: init_contexts(SyntaxCtx::IntraBdpcmLumaFlag, slice_qp_y),
             intra_bdpcm_luma_dir_flag: init_contexts(SyntaxCtx::IntraBdpcmLumaDirFlag, slice_qp_y),
             intra_bdpcm_chroma_flag: init_contexts(SyntaxCtx::IntraBdpcmChromaFlag, slice_qp_y),
@@ -1679,13 +1680,7 @@ impl<'a, 'b> LeafCuReader<'a, 'b> {
             }
         }
 
-        // cu_act_enabled_flag: only present when sps_act_enabled_flag &&
-        // treeType == SINGLE_TREE. We gate it similarly.
-        if self.tools.act {
-            return Err(Error::unsupported(
-                "h266 leaf CU: ACT (sps_act_enabled_flag) not supported",
-            ));
-        }
+        info.cu_act_enabled_flag = self.read_act_flag()?;
 
         // intra_bdpcm_luma_flag gate: spec condition is
         // "cbWidth <= MaxTsSize && cbHeight <= MaxTsSize".
@@ -1794,6 +1789,7 @@ impl<'a, 'b> LeafCuReader<'a, 'b> {
         //   cbWidth <= MaxTbSizeY && cbHeight <= MaxTbSizeY &&
         //   (cbWidth * cbHeight) > (MinTbSizeY * MinTbSizeY).
         let isp_gate = self.tools.isp
+            && !info.cu_act_enabled_flag
             && info.intra_luma_ref_idx == 0
             && info.cb_width <= self.tools.max_tb_size_y
             && info.cb_height <= self.tools.max_tb_size_y
@@ -3930,9 +3926,8 @@ impl<'a, 'b> LeafCuReader<'a, 'b> {
     /// literal `CbWidth > 64 || CbHeight > 64` arm or on a coded flag of
     /// the TU at hand), the per-TU
     /// `tu_joint_cbcr_residual_flag`, and the per-TB residual walks.
-    /// A tiled luma TB never reads `transform_skip_flag` (one dim is
-    /// the 64-sample MaxTbSizeY half > the 32-sample MaxTsSize cap);
-    /// the ≤32 chroma TBs keep their per-component TS gate.
+    /// At the 32-sample transform limit even tiled luma blocks
+    /// can signal transform skip. Test the gate on each component.
     fn decode_inter_transform_tree_tiled(
         &mut self,
         info: &mut LeafCuInfo,
@@ -4036,15 +4031,36 @@ impl<'a, 'b> LeafCuReader<'a, 'b> {
             }
             tu.tu_c_res_mode = derive_tu_c_res_mode(tu.joint_cbcr, tu.tu_cb_coded, tu.tu_cr_coded);
             if tu.tu_y_coded {
-                let (levels, _) = decode_tb_coefficients_opts(
-                    self.dec,
-                    &mut self.ctxs.residual,
-                    t.w as usize,
-                    t.h as usize,
-                    /*c_idx=*/ 0,
-                    self.tools.rc_opts,
-                )?;
-                tu.luma_levels = levels;
+                tu.transform_skip_luma = self.tools.transform_skip_enabled
+                    && t.w.max(t.h) <= self.tools.max_ts_size
+                    && crate::residual::read_transform_skip_flag(
+                        self.dec,
+                        &mut self.ctxs.residual,
+                        0,
+                    )?;
+                tu.luma_levels =
+                    if tu.transform_skip_luma && !self.tools.ts_residual_coding_disabled {
+                        crate::residual::decode_ts_tb_coefficients_range(
+                            self.dec,
+                            &mut self.ctxs.residual,
+                            t.w as usize,
+                            t.h as usize,
+                            0,
+                            self.tools.ts_residual_coding_rice_idx,
+                            false,
+                            self.tools.rc_opts.log2_transform_range,
+                        )?
+                    } else {
+                        decode_tb_coefficients_opts(
+                            self.dec,
+                            &mut self.ctxs.residual,
+                            t.w as usize,
+                            t.h as usize,
+                            0,
+                            self.tools.rc_opts,
+                        )?
+                        .0
+                    };
             }
             let cw = (t.w / sub_w) as usize;
             let ch = (t.h / sub_h) as usize;
@@ -4252,6 +4268,7 @@ impl<'a, 'b> LeafCuReader<'a, 'b> {
         // halving of the longer oversized dimension), each with its
         // own §7.3.11.10 CBF / joint-CbCr / residual reads.
         if info.cb_width > self.tools.max_tb_size_y || info.cb_height > self.tools.max_tb_size_y {
+            info.cu_act_enabled_flag = self.read_act_flag()?;
             return self
                 .decode_inter_transform_tree_tiled(info, residual, /*is_intra=*/ false);
         }
@@ -4312,6 +4329,7 @@ impl<'a, 'b> LeafCuReader<'a, 'b> {
                 }
             }
         }
+        info.cu_act_enabled_flag = self.read_act_flag()?;
         if info.cu_sbt_flag {
             return self.decode_inter_transform_unit_sbt(info, residual);
         }
@@ -4657,16 +4675,20 @@ impl<'a, 'b> LeafCuReader<'a, 'b> {
                 info.tu_cb_coded_flag,
             )?;
         }
-        // Luma CBF: always read in the intra path (per §7.3.11.10 the
-        // condition simplifies to true when pred_mode == INTRA, ISP is
-        // NO_SPLIT, SBT is off and ACT is off).
-        info.tu_y_coded_flag = read_tu_y_coded_flag(
-            self.dec,
-            &mut self.ctxs.residual,
-            /*bdpcm_y=*/ info.intra_bdpcm_luma,
-            /*isp_split=*/ info.isp_split != IspSplitType::NoSplit,
-            /*prev_tu_cbf_y=*/ false,
-        )?;
+        // In an unsplit ACT TU with no coded chroma the luma CBF
+        // is inferred as one (§7.3.11.10).
+        info.tu_y_coded_flag =
+            if info.cu_act_enabled_flag && !info.tu_cb_coded_flag && !info.tu_cr_coded_flag {
+                true
+            } else {
+                read_tu_y_coded_flag(
+                    self.dec,
+                    &mut self.ctxs.residual,
+                    /*bdpcm_y=*/ info.intra_bdpcm_luma,
+                    /*isp_split=*/ info.isp_split != IspSplitType::NoSplit,
+                    /*prev_tu_cbf_y=*/ false,
+                )?
+            };
 
         // cu_qp_delta_abs + sign (spec gates on CB > 64 || any CBF + enable).
         let any_cbf = info.tu_y_coded_flag || info.tu_cb_coded_flag || info.tu_cr_coded_flag;
@@ -5319,7 +5341,21 @@ impl<'a, 'b> LeafCuReader<'a, 'b> {
         Ok(())
     }
 
+    fn read_act_flag(&mut self) -> Result<bool> {
+        if !self.tools.act || self.tree != TreeType::SingleTree {
+            return Ok(false);
+        }
+        let ctx = &mut self.ctxs.cu_act_enabled_flag[self.ctxs.init_type as usize];
+        Ok(self.dec.decode_decision(ctx)? == 1)
+    }
+
     fn derive_chroma(&mut self, info: &mut LeafCuInfo) {
+        if info.cu_act_enabled_flag {
+            // §8.4.3 derives chroma directly, with no chroma mode bins.
+            info.mip_chroma_direct = info.intra_mip_flag;
+            info.intra_pred_mode_c = info.intra_pred_mode_y;
+            return;
+        }
         if self.tools.chroma_format_idc == 0 {
             info.intra_pred_mode_c = 0;
             return;

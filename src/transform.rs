@@ -1255,7 +1255,6 @@ pub fn scaling_and_transformation(
     }
     let coded_c_idx = derive_coded_c_idx(c_idx, tu_c_res_mode);
     // §8.7.2 — cSign = 1 − 2 * ph_joint_cbcr_sign_flag.
-    let c_sign: i32 = 1 - 2 * (ph_joint_cbcr_sign_flag as i32);
 
     // Step 2 — res of the coded component (eq. 1129 or §8.7.4.1).
     let res = match coded {
@@ -1282,13 +1281,17 @@ pub fn scaling_and_transformation(
     if c_idx == coded_c_idx {
         // eq. 1130 — the coded component itself.
         Ok(res)
-    } else if tu_c_res_mode == TuCResMode::CbCrCoded {
-        // eq. 1131 — both derived from the shared residual, no shift.
-        Ok(res.iter().map(|&r| c_sign * r).collect())
     } else {
-        // eq. 1132 — derived component, halved.
-        Ok(res.iter().map(|&r| (c_sign * r) >> 1).collect())
+        Ok(joint_partner(&res, tu_c_res_mode, ph_joint_cbcr_sign_flag))
     }
+}
+
+/// §8.7.2 eqs. 1131 and 1132 derive the uncoded chroma component
+/// from a single inverse transform of the coded block.
+pub(crate) fn joint_partner(coded: &[i32], mode: TuCResMode, negate: bool) -> Vec<i32> {
+    let sign = if negate { -1 } else { 1 };
+    let shift = u32::from(mode != TuCResMode::CbCrCoded);
+    coded.iter().map(|&r| (sign * r) >> shift).collect()
 }
 
 /// Apply the 32-point DST-VII (§8.7.4.4 eq. 1178 with the §8.7.4.5

@@ -78,6 +78,7 @@ pub enum SyntaxCtx {
     /// Table 63 — `non_inter_flag` (4 ctxIdx; P → 0..1, B → 2..3).
     NonInterFlag,
     PredModeFlag,
+    CuActEnabledFlag,
     IntraBdpcmLumaFlag,
     IntraBdpcmLumaDirFlag,
     IntraBdpcmChromaFlag,
@@ -369,6 +370,10 @@ pub const RUN_COPY_FLAG_SHIFT: &[u8] = &[
     9, 6, 9, 10, 5, 0, 9, 5, // initType 1
     9, 6, 9, 10, 5, 0, 9, 5, // initType 2
 ];
+
+/// Table 68 — `cu_act_enabled_flag`, indexed by initType.
+pub const CU_ACT_ENABLED_FLAG_INIT: &[u8] = &[52, 46, 46];
+pub const CU_ACT_ENABLED_FLAG_SHIFT: &[u8] = &[1, 1, 1];
 
 /// Table 69 — `intra_bdpcm_luma_flag` (3 ctxIdx, one per initType).
 pub const INTRA_BDPCM_LUMA_FLAG_INIT: &[u8] = &[19, 40, 19];
@@ -892,6 +897,7 @@ fn table_for(kind: SyntaxCtx) -> (&'static [u8], &'static [u8]) {
         ),
         SyntaxCtx::NonInterFlag => (NON_INTER_FLAG_INIT, NON_INTER_FLAG_SHIFT),
         SyntaxCtx::PredModeFlag => (PRED_MODE_FLAG_INIT, PRED_MODE_FLAG_SHIFT),
+        SyntaxCtx::CuActEnabledFlag => (CU_ACT_ENABLED_FLAG_INIT, CU_ACT_ENABLED_FLAG_SHIFT),
         SyntaxCtx::IntraBdpcmLumaFlag => (INTRA_BDPCM_LUMA_FLAG_INIT, INTRA_BDPCM_LUMA_FLAG_SHIFT),
         SyntaxCtx::IntraBdpcmLumaDirFlag => (
             INTRA_BDPCM_LUMA_DIR_FLAG_INIT,
@@ -1046,6 +1052,7 @@ mod tests {
             SyntaxCtx::MttSplitCuVerticalFlag,
             SyntaxCtx::MttSplitCuBinaryFlag,
             SyntaxCtx::PredModeFlag,
+            SyntaxCtx::CuActEnabledFlag,
             SyntaxCtx::IntraBdpcmLumaFlag,
             SyntaxCtx::IntraBdpcmLumaDirFlag,
             SyntaxCtx::IntraBdpcmChromaFlag,

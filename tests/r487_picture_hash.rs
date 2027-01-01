@@ -30,8 +30,8 @@ fn corpus_dir() -> Option<PathBuf> {
     p.is_dir().then_some(p)
 }
 
-// The original corpus had 56 streams. The expanded corpus adds 15
-// supported streams and 15 explicit unsupported-tool cases.
+// The original corpus had 56 streams. The expanded corpus adds 17
+// supported streams and 13 explicit unsupported-tool cases.
 const EXPECTED_STREAMS: usize = 86;
 
 #[test]
@@ -56,7 +56,7 @@ fn every_signalled_picture_hash_matches() {
         assert_eq!(names.len(), EXPECTED_STREAMS);
     }
     names.retain(|name| jvet::unsupported_feature(name).is_none());
-    assert_eq!(names.len(), if expanded { 71 } else { 56 });
+    assert_eq!(names.len(), if expanded { 73 } else { 56 });
 
     let mut streams_with_hash = 0usize;
     let mut streams_all_pictures_hashed = 0usize;

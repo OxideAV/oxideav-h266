@@ -2,7 +2,6 @@
 //! Every other stream is checked against the published output.
 pub fn unsupported_feature(name: &str) -> Option<&'static str> {
     match name {
-        "ACT_A_3" | "ACT_B_3" => Some("sps_act_enabled_flag"),
         "ILRPL_A_2" | "OLS_B_5" | "OLS_C_5" | "OPI_B_3" | "VPS_C_2" => {
             Some("inter-layer reference pictures")
         }
