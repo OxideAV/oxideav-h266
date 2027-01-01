@@ -83,9 +83,7 @@ use crate::gpm::{GpmContext, derive_gpm_mn, derive_gpm_partition, derive_gpm_par
 use crate::inter::{
     HmvpTable, MotionField, MotionVector, MvField, ReferencePicture, TemporalMergeInputs,
     apply_mmvd_to_base_with_poc, build_merge_cand_list, build_merge_cand_list_b, ciip_intra_weight,
-    derive_mmvd_offset, derive_spatial_merge_candidates, predict_chroma_block,
-    predict_chroma_block_bipred_bcw, predict_luma_block_bipred_bcw_hpel,
-    predict_luma_block_high_precision_hpel, predict_luma_block_hpel, temporal_merge_for_ref,
+    derive_mmvd_offset, derive_spatial_merge_candidates, temporal_merge_for_ref,
 };
 use crate::intra::{IntraPredParams, RefSamples, predict_intra};
 use crate::leaf_cu::{
@@ -812,6 +810,7 @@ pub struct CtuWalker<'a, 'b> {
     /// [`Self::set_ref_pic_list_l0`] before `decode_picture_into`
     /// for P-slices.
     ref_pic_list_l0: Vec<ReferencePicture>,
+    pub(crate) sampling: crate::inter::rpr::Sampling,
     /// Round-23 reference-picture list 1. Mirrors `ref_pic_list_l0`
     /// for the bi-pred path: the merge-mode `merge_idx` resolves to
     /// an `MvField` whose `pred_flag_l1` (when set) indexes
@@ -1463,6 +1462,7 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
             sao_ctxs,
             alf_picture,
             ref_pic_list_l0: Vec::new(),
+            sampling: Default::default(),
             ref_pic_list_l1: Vec::new(),
             motion_field,
             dmvr_refined: Vec::new(),
@@ -2780,16 +2780,9 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
             .ok_or_else(|| Error::invalid("h266 explicit WP: no tables bound"))?;
         let hp = |rp: Option<(&ReferencePicture, MotionVector, i32)>| -> Result<Option<Vec<i32>>> {
             match rp {
-                Some((r, mv, _)) => Ok(Some(predict_luma_block_high_precision_hpel(
-                    x,
-                    y,
-                    w,
-                    h,
-                    &r.frame.luma,
-                    mv,
-                    bit_depth,
-                    hpel,
-                )?)),
+                Some((r, mv, _)) => Ok(Some(
+                    self.sampling.luma(x, y, w, h, hpel).hp(&r.frame.luma, mv)?,
+                )),
                 None => Ok(None),
             }
         };
@@ -2845,17 +2838,11 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
             let hp =
                 |rp: Option<(&ReferencePicture, MotionVector, i32)>| -> Result<Option<Vec<i32>>> {
                     match rp {
-                        Some((r, mv, _)) => {
-                            Ok(Some(crate::inter::predict_chroma_block_high_precision(
-                                x_c,
-                                y_c,
-                                w_c,
-                                h_c,
-                                plane_of(r, c_idx),
-                                mv,
-                                bit_depth,
-                            )?))
-                        }
+                        Some((r, mv, _)) => Ok(Some(
+                            self.sampling
+                                .chroma(x_c, y_c, w_c, h_c)
+                                .hp(plane_of(r, c_idx), mv)?,
+                        )),
                         None => Ok(None),
                     }
                 };
@@ -2942,7 +2929,6 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
         out: &mut PictureBuffer,
     ) -> Result<()> {
         let (sw, sh) = self.sub_wh();
-        use crate::affine::{AffineLumaFilterSet, predict_luma_block_affine_prof_hp};
         let tables = self
             .explicit_wp
             .as_ref()
@@ -2951,18 +2937,7 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
         let bipred = l0.is_some() && l1.is_some();
         let hp = |l: Option<(&crate::affine::AffineCpmvs, &ReferencePicture, i32)>| -> Result<Option<Vec<i32>>> {
             match l {
-                Some((cp, rp, _)) => Ok(Some(predict_luma_block_affine_prof_hp(
-                    cb_x,
-                    cb_y,
-                    cb_w,
-                    cb_h,
-                    &rp.frame.luma,
-                    cp,
-                    AffineLumaFilterSet::Set0,
-                    bipred,
-                    self.ph_prof_disabled,
-                    /*rpr_constraints_active=*/ false,
-                )?)),
+                Some((cp, rp, _)) => Ok(Some(self.sampling.luma(cb_x,cb_y,cb_w,cb_h,false).affine_hp(&rp.frame.luma,cp,bipred,self.ph_prof_disabled)?)),
                 None => Ok(None),
             }
         };
@@ -3051,16 +3026,11 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
         let bd = out.luma.bit_depth;
         let hp = |l: Option<(&ReferencePicture, MotionVector)>| -> Result<Option<Vec<i32>>> {
             match l {
-                Some((rp, mv)) => Ok(Some(predict_luma_block_high_precision_hpel(
-                    bx,
-                    by,
-                    sb_w,
-                    sb_h,
-                    &rp.frame.luma,
-                    mv,
-                    bd,
-                    false,
-                )?)),
+                Some((rp, mv)) => Ok(Some(
+                    self.sampling
+                        .luma(bx, by, sb_w, sb_h, false)
+                        .hp(&rp.frame.luma, mv)?,
+                )),
                 None => Ok(None),
             }
         };
@@ -3094,15 +3064,11 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
         for c_idx in 1u32..=2 {
             let hpc = |l: Option<(&ReferencePicture, MotionVector)>| -> Result<Option<Vec<i32>>> {
                 match l {
-                    Some((rp, mv)) => Ok(Some(crate::inter::predict_chroma_block_high_precision(
-                        bx / sw,
-                        by / sh,
-                        sb_w / sw,
-                        sb_h / sh,
-                        plane_of(rp, c_idx),
-                        mv,
-                        bd,
-                    )?)),
+                    Some((rp, mv)) => Ok(Some(
+                        self.sampling
+                            .chroma(bx / sw, by / sh, sb_w / sw, sb_h / sh)
+                            .hp(plane_of(rp, c_idx), mv)?,
+                    )),
                     None => Ok(None),
                 }
             };
@@ -7092,6 +7058,8 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
             let bracketed_same_diff_poc =
                 curr_poc.wrapping_sub(rp0.poc) == rp1.poc.wrapping_sub(curr_poc);
             let dmvr_runs = self.sps.tool_flags.dmvr_enabled_flag
+                && !self.sampling.scaled(&rp0.frame)
+                && !self.sampling.scaled(&rp1.frame)
                 && !crate::deblock::dbg_skip_stage_recon("dmvr")
                 && crate::dmvr::dmvr_used_flag(
                     self.sps.tool_flags.dmvr_enabled_flag,
@@ -7180,8 +7148,8 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
                             wp_flags.3,
                             cu.cu.w,
                             cu.cu.h,
-                            /*rpr_constraints_active_l0*/ false,
-                            /*rpr_constraints_active_l1*/ false,
+                            self.sampling.scaled(&rp0.frame),
+                            self.sampling.scaled(&rp1.frame),
                             /*c_idx*/ 0,
                         );
                     for sby in 0..num_sb_y {
@@ -7486,16 +7454,9 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
                 } else {
                     (ref_pic_l1.expect("one list active"), chosen.mv_l1)
                 };
-                predict_luma_block_hpel(
-                    &mut out.luma,
-                    cu.cu.x,
-                    cu.cu.y,
-                    cu.cu.w,
-                    cu.cu.h,
-                    &rp.frame.luma,
-                    mv,
-                    hpel,
-                )?;
+                self.sampling
+                    .luma(cu.cu.x, cu.cu.y, cu.cu.w, cu.cu.h, hpel)
+                    .uni(&mut out.luma, &rp.frame.luma, mv)?;
             }
             _ if wp_explicit && (wp_flags.0 || wp_flags.1) => {
                 let bit_depth = self.sps.sps_bitdepth_minus8 as u32 + 8;
@@ -7506,29 +7467,15 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
             (Some(rp0), None) => {
                 // Uni-pred L0 (P-slice path, or B-slice candidate with
                 // predFlagL1 == 0).
-                predict_luma_block_hpel(
-                    &mut out.luma,
-                    cu.cu.x,
-                    cu.cu.y,
-                    cu.cu.w,
-                    cu.cu.h,
-                    &rp0.frame.luma,
-                    chosen.mv_l0,
-                    hpel,
-                )?;
+                self.sampling
+                    .luma(cu.cu.x, cu.cu.y, cu.cu.w, cu.cu.h, hpel)
+                    .uni(&mut out.luma, &rp0.frame.luma, chosen.mv_l0)?;
             }
             (None, Some(rp1)) => {
                 // Uni-pred L1 — re-uses the same per-list helper.
-                predict_luma_block_hpel(
-                    &mut out.luma,
-                    cu.cu.x,
-                    cu.cu.y,
-                    cu.cu.w,
-                    cu.cu.h,
-                    &rp1.frame.luma,
-                    chosen.mv_l1,
-                    hpel,
-                )?;
+                self.sampling
+                    .luma(cu.cu.x, cu.cu.y, cu.cu.w, cu.cu.h, hpel)
+                    .uni(&mut out.luma, &rp1.frame.luma, chosen.mv_l1)?;
             }
             (Some(rp0), Some(rp1)) => {
                 // Bi-pred: §8.5.6.6.2 — default-weighted (eq. 980)
@@ -7566,8 +7513,8 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
                         wp_flags.3,
                         cu.cu.w,
                         cu.cu.h,
-                        /*rpr_constraints_active_l0*/ false,
-                        /*rpr_constraints_active_l1*/ false,
+                        self.sampling.scaled(&rp0.frame),
+                        self.sampling.scaled(&rp1.frame),
                         /*c_idx*/ 0,
                     );
 
@@ -7598,26 +7545,14 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
                         for sbx in 0..(n_cb_w / sb_w) {
                             let x = cu.cu.x + sbx * sb_w;
                             let y = cu.cu.y + sby * sb_h;
-                            let pred_l0 = predict_luma_block_high_precision_hpel(
-                                x,
-                                y,
-                                sb_w,
-                                sb_h,
-                                &rp0.frame.luma,
-                                chosen.mv_l0,
-                                bit_depth,
-                                hpel,
-                            )?;
-                            let pred_l1 = predict_luma_block_high_precision_hpel(
-                                x,
-                                y,
-                                sb_w,
-                                sb_h,
-                                &rp1.frame.luma,
-                                chosen.mv_l1,
-                                bit_depth,
-                                hpel,
-                            )?;
+                            let pred_l0 = self
+                                .sampling
+                                .luma(x, y, sb_w, sb_h, hpel)
+                                .hp(&rp0.frame.luma, chosen.mv_l0)?;
+                            let pred_l1 = self
+                                .sampling
+                                .luma(x, y, sb_w, sb_h, hpel)
+                                .hp(&rp1.frame.luma, chosen.mv_l1)?;
                             let ext_l0 = crate::bdof::build_extended_pred_bdof(
                                 &pred_l0,
                                 sb_w,
@@ -7649,19 +7584,16 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
                         }
                     }
                 } else {
-                    predict_luma_block_bipred_bcw_hpel(
-                        &mut out.luma,
-                        cu.cu.x,
-                        cu.cu.y,
-                        cu.cu.w,
-                        cu.cu.h,
-                        &rp0.frame.luma,
-                        chosen.mv_l0,
-                        &rp1.frame.luma,
-                        chosen.mv_l1,
-                        bcw_for_blend,
-                        hpel,
-                    )?;
+                    self.sampling
+                        .luma(cu.cu.x, cu.cu.y, cu.cu.w, cu.cu.h, hpel)
+                        .bi(
+                            &mut out.luma,
+                            &rp0.frame.luma,
+                            chosen.mv_l0,
+                            &rp1.frame.luma,
+                            chosen.mv_l1,
+                            bcw_for_blend,
+                        )?;
                 }
             }
             (None, None) => unreachable!(), // guarded above
@@ -7790,41 +7722,25 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
                     )?;
                 }
                 (Some(rp0), None) => {
-                    predict_chroma_block(
+                    self.sampling.chroma(cb_x_c, cb_y_c, cb_w_c, cb_h_c).uni(
                         &mut out.cb,
-                        cb_x_c,
-                        cb_y_c,
-                        cb_w_c,
-                        cb_h_c,
                         &rp0.frame.cb,
                         chosen.mv_l0,
                     )?;
-                    predict_chroma_block(
+                    self.sampling.chroma(cb_x_c, cb_y_c, cb_w_c, cb_h_c).uni(
                         &mut out.cr,
-                        cb_x_c,
-                        cb_y_c,
-                        cb_w_c,
-                        cb_h_c,
                         &rp0.frame.cr,
                         chosen.mv_l0,
                     )?;
                 }
                 (None, Some(rp1)) => {
-                    predict_chroma_block(
+                    self.sampling.chroma(cb_x_c, cb_y_c, cb_w_c, cb_h_c).uni(
                         &mut out.cb,
-                        cb_x_c,
-                        cb_y_c,
-                        cb_w_c,
-                        cb_h_c,
                         &rp1.frame.cb,
                         chosen.mv_l1,
                     )?;
-                    predict_chroma_block(
+                    self.sampling.chroma(cb_x_c, cb_y_c, cb_w_c, cb_h_c).uni(
                         &mut out.cr,
-                        cb_x_c,
-                        cb_y_c,
-                        cb_w_c,
-                        cb_h_c,
                         &rp1.frame.cr,
                         chosen.mv_l1,
                     )?;
@@ -7832,24 +7748,16 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
                 (Some(rp0), Some(rp1)) => {
                     // BCW chroma — same gating as luma above.
                     let bcw_for_blend = if ciip_active { 0 } else { chosen.bcw_idx };
-                    predict_chroma_block_bipred_bcw(
+                    self.sampling.chroma(cb_x_c, cb_y_c, cb_w_c, cb_h_c).bi(
                         &mut out.cb,
-                        cb_x_c,
-                        cb_y_c,
-                        cb_w_c,
-                        cb_h_c,
                         &rp0.frame.cb,
                         chosen.mv_l0,
                         &rp1.frame.cb,
                         chosen.mv_l1,
                         bcw_for_blend,
                     )?;
-                    predict_chroma_block_bipred_bcw(
+                    self.sampling.chroma(cb_x_c, cb_y_c, cb_w_c, cb_h_c).bi(
                         &mut out.cr,
-                        cb_x_c,
-                        cb_y_c,
-                        cb_w_c,
-                        cb_h_c,
                         &rp0.frame.cr,
                         chosen.mv_l0,
                         &rp1.frame.cr,
@@ -8716,7 +8624,6 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
         out: &mut PictureBuffer,
     ) -> Result<()> {
         let (sw, sh) = self.sub_wh();
-        use crate::affine::{AffineLumaFilterSet, predict_luma_block_affine_prof_hp};
         use crate::inter::blend_bi_hp_into;
         let chroma = self.sps.sps_chroma_format_idc != 0;
         let bd = out.luma.bit_depth;
@@ -8726,30 +8633,24 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
         // affine luma MC (incl. §8.5.5.8 PROF) surfaces its CU-anchored
         // predSamplesLX; the chroma sub-blocks do the same through the
         // §8.5.6.3.4 HP path.
-        let hp_l0 = predict_luma_block_affine_prof_hp(
-            cb_x,
-            cb_y,
-            cb_w,
-            cb_h,
-            &ref_pic_l0.frame.luma,
-            cpmvs_l0,
-            AffineLumaFilterSet::Set0,
-            /*bipred=*/ true,
-            self.ph_prof_disabled,
-            /*rpr_constraints_active=*/ false,
-        )?;
-        let hp_l1 = predict_luma_block_affine_prof_hp(
-            cb_x,
-            cb_y,
-            cb_w,
-            cb_h,
-            &ref_pic_l1.frame.luma,
-            cpmvs_l1,
-            AffineLumaFilterSet::Set0,
-            /*bipred=*/ true,
-            self.ph_prof_disabled,
-            /*rpr_constraints_active=*/ false,
-        )?;
+        let hp_l0 = self
+            .sampling
+            .luma(cb_x, cb_y, cb_w, cb_h, false)
+            .affine_hp(
+                &ref_pic_l0.frame.luma,
+                cpmvs_l0,
+                true,
+                self.ph_prof_disabled,
+            )?;
+        let hp_l1 = self
+            .sampling
+            .luma(cb_x, cb_y, cb_w, cb_h, false)
+            .affine_hp(
+                &ref_pic_l1.frame.luma,
+                cpmvs_l1,
+                true,
+                self.ph_prof_disabled,
+            )?;
         if let Ok(spec) = crate::dbg_env::var("H266_DBG_AFFBI") {
             if let Some((xs, ys)) = spec.split_once(',') {
                 if let (Ok(px), Ok(py)) = (xs.parse::<u32>(), ys.parse::<u32>()) {
@@ -8833,8 +8734,6 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
     ) -> Result<(Vec<i32>, Vec<i32>)> {
         let (sw, sh) = self.sub_wh();
         use crate::affine::derive_subblock_mvs;
-        use crate::inter::predict_chroma_block_high_precision;
-        let bd = ref_pic.frame.luma.bit_depth;
         let grid = derive_subblock_mvs(cb_w, cb_h, cpmvs, bipred)?;
         let sb_w = cb_w / grid.num_sb_x;
         let sb_h = cb_h / grid.num_sb_y;
@@ -8842,34 +8741,23 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
         let chh = (cb_h / sh) as usize;
         let mut out_cb = vec![0i32; cw * chh];
         let mut out_cr = vec![0i32; cw * chh];
-        for gy in 0..grid.num_sb_y {
-            for gx in 0..grid.num_sb_x {
-                // §8.5.5.3 eqs. 876 – 879 per luma sub-block (see
-                // `affine_chroma_group_mv`); the chroma block is the
-                // sub-block's footprint at chroma resolution.
+        // Affine chroma uses one 4x4 prediction per group of luma
+        // subblocks. The scaling step must start at the group origin.
+        for gy in (0..grid.num_sb_y).step_by(sh as usize) {
+            for gx in (0..grid.num_sb_x).step_by(sw as usize) {
                 let avg = affine_chroma_group_mv(&grid, gx, gy, sw, sh);
-                let c_w = sb_w / sw;
-                let c_h = sb_h / sh;
+                let c_w = sb_w * (grid.num_sb_x - gx).min(sw) / sw;
+                let c_h = sb_h * (grid.num_sb_y - gy).min(sh) / sh;
                 let c_sb_x = cb_x / sw + (gx * sb_w) / sw;
                 let c_sb_y = cb_y / sh + (gy * sb_h) / sh;
-                let hp_cb = predict_chroma_block_high_precision(
-                    c_sb_x,
-                    c_sb_y,
-                    c_w,
-                    c_h,
-                    &ref_pic.frame.cb,
-                    avg,
-                    bd,
-                )?;
-                let hp_cr = predict_chroma_block_high_precision(
-                    c_sb_x,
-                    c_sb_y,
-                    c_w,
-                    c_h,
-                    &ref_pic.frame.cr,
-                    avg,
-                    bd,
-                )?;
+                let hp_cb = self
+                    .sampling
+                    .chroma(c_sb_x, c_sb_y, c_w, c_h)
+                    .hp(&ref_pic.frame.cb, avg)?;
+                let hp_cr = self
+                    .sampling
+                    .chroma(c_sb_x, c_sb_y, c_w, c_h)
+                    .hp(&ref_pic.frame.cr, avg)?;
                 let loc_x = ((gx * sb_w) / sw) as usize;
                 let loc_y = ((gy * sb_h) / sh) as usize;
                 for r in 0..c_h as usize {
@@ -10278,12 +10166,8 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
                 match (use_l0, use_l1) {
                     (true, false) => {
                         let rp = ref_l0.as_ref().unwrap();
-                        crate::inter::predict_luma_block(
+                        self.sampling.luma(bx, by, sb_w, sb_h, false).uni(
                             &mut out.luma,
-                            bx,
-                            by,
-                            sb_w,
-                            sb_h,
                             &rp.frame.luma,
                             sb.mv_l0,
                         )?;
@@ -10291,12 +10175,8 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
                     }
                     (false, true) => {
                         let rp = ref_l1.as_ref().unwrap();
-                        crate::inter::predict_luma_block(
+                        self.sampling.luma(bx, by, sb_w, sb_h, false).uni(
                             &mut out.luma,
-                            bx,
-                            by,
-                            sb_w,
-                            sb_h,
                             &rp.frame.luma,
                             sb.mv_l1,
                         )?;
@@ -10306,16 +10186,13 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
                         let rp0 = ref_l0.as_ref().unwrap();
                         let rp1 = ref_l1.as_ref().unwrap();
                         // §8.5.6.6.2 eq. 980 default-weighted average.
-                        crate::inter::predict_luma_block_bipred(
+                        self.sampling.luma(bx, by, sb_w, sb_h, false).bi(
                             &mut out.luma,
-                            bx,
-                            by,
-                            sb_w,
-                            sb_h,
                             &rp0.frame.luma,
                             sb.mv_l0,
                             &rp1.frame.luma,
                             sb.mv_l1,
+                            0,
                         )?;
                         self.sbtmvp_chroma_mc_bi(
                             out, bx, by, sb_w, sb_h, &rp0.frame, sb.mv_l0, &rp1.frame, sb.mv_l1,
@@ -10411,24 +10288,12 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
         if self.sps.sps_chroma_format_idc == 0 {
             return Ok(());
         }
-        crate::inter::predict_chroma_block(
-            &mut out.cb,
-            bx / sw,
-            by / sh,
-            sb_w / sw,
-            sb_h / sh,
-            &ref_frame.cb,
-            mv,
-        )?;
-        crate::inter::predict_chroma_block(
-            &mut out.cr,
-            bx / sw,
-            by / sh,
-            sb_w / sw,
-            sb_h / sh,
-            &ref_frame.cr,
-            mv,
-        )?;
+        self.sampling
+            .chroma(bx / sw, by / sh, sb_w / sw, sb_h / sh)
+            .uni(&mut out.cb, &ref_frame.cb, mv)?;
+        self.sampling
+            .chroma(bx / sw, by / sh, sb_w / sw, sb_h / sh)
+            .uni(&mut out.cr, &ref_frame.cr, mv)?;
         Ok(())
     }
 
@@ -10451,28 +10316,12 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
         if self.sps.sps_chroma_format_idc == 0 {
             return Ok(());
         }
-        crate::inter::predict_chroma_block_bipred(
-            &mut out.cb,
-            bx / sw,
-            by / sh,
-            sb_w / sw,
-            sb_h / sh,
-            &ref_l0.cb,
-            mv_l0,
-            &ref_l1.cb,
-            mv_l1,
-        )?;
-        crate::inter::predict_chroma_block_bipred(
-            &mut out.cr,
-            bx / sw,
-            by / sh,
-            sb_w / sw,
-            sb_h / sh,
-            &ref_l0.cr,
-            mv_l0,
-            &ref_l1.cr,
-            mv_l1,
-        )?;
+        self.sampling
+            .chroma(bx / sw, by / sh, sb_w / sw, sb_h / sh)
+            .bi(&mut out.cb, &ref_l0.cb, mv_l0, &ref_l1.cb, mv_l1, 0)?;
+        self.sampling
+            .chroma(bx / sw, by / sh, sb_w / sw, sb_h / sh)
+            .bi(&mut out.cr, &ref_l0.cr, mv_l0, &ref_l1.cr, mv_l1, 0)?;
         Ok(())
     }
 
@@ -10890,26 +10739,16 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
         c_dst_y: u32,
     ) -> Result<()> {
         let (sw, sh) = self.sub_wh();
-        use crate::affine::{
-            AffineLumaFilterSet, derive_subblock_mvs, predict_luma_block_affine_prof,
-        };
-        // §8.5.6.3.2 — the default affine filter set (no RPR scaling in
-        // the scaffold). The sub-block MV grid is anchored at the
-        // CU's picture-absolute (cb_x, cb_y) but the samples land at the
-        // destination offset.
-        predict_luma_block_affine_prof(
-            luma_dst,
-            luma_dst_x,
-            luma_dst_y,
-            cb_w,
-            cb_h,
-            &ref_pic.frame.luma,
-            cpmvs,
-            AffineLumaFilterSet::Set0,
-            bipred,
-            self.ph_prof_disabled,
-            /*rpr_constraints_active=*/ false,
-        )?;
+        use crate::affine::derive_subblock_mvs;
+        self.sampling
+            .luma(luma_dst_x, luma_dst_y, cb_w, cb_h, false)
+            .affine_uni(
+                luma_dst,
+                &ref_pic.frame.luma,
+                cpmvs,
+                bipred,
+                self.ph_prof_disabled,
+            )?;
 
         if self.sps.sps_chroma_format_idc == 0 {
             return Ok(());
@@ -10920,14 +10759,25 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
         let grid = derive_subblock_mvs(cb_w, cb_h, cpmvs, bipred)?;
         let sb_w = cb_w / grid.num_sb_x;
         let sb_h = cb_h / grid.num_sb_y;
-        for gy in 0..grid.num_sb_y {
-            for gx in 0..grid.num_sb_x {
+        // Affine chroma uses one 4x4 prediction per group of luma
+        // subblocks. The scaling step must start at the group origin.
+        for gy in (0..grid.num_sb_y).step_by(sh as usize) {
+            for gx in (0..grid.num_sb_x).step_by(sw as usize) {
                 let avg = affine_chroma_group_mv(&grid, gx, gy, sw, sh);
-                let (c_w, c_h) = (sb_w / sw, sb_h / sh);
+                let c_w = sb_w * (grid.num_sb_x - gx).min(sw) / sw;
+                let c_h = sb_h * (grid.num_sb_y - gy).min(sh) / sh;
                 let c_sb_x = c_dst_x + (gx * sb_w) / sw;
                 let c_sb_y = c_dst_y + (gy * sb_h) / sh;
-                predict_chroma_block(cb_dst, c_sb_x, c_sb_y, c_w, c_h, &ref_pic.frame.cb, avg)?;
-                predict_chroma_block(cr_dst, c_sb_x, c_sb_y, c_w, c_h, &ref_pic.frame.cr, avg)?;
+                self.sampling.chroma(c_sb_x, c_sb_y, c_w, c_h).uni(
+                    cb_dst,
+                    &ref_pic.frame.cb,
+                    avg,
+                )?;
+                self.sampling.chroma(c_sb_x, c_sb_y, c_w, c_h).uni(
+                    cr_dst,
+                    &ref_pic.frame.cr,
+                    avg,
+                )?;
             }
         }
         Ok(())
@@ -11683,24 +11533,14 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
         // position — the pre-r447 scaffold anchored the reads at
         // (0, 0), fetching each partition's prediction from the
         // picture's top-left corner).
-        let hp_a_luma = crate::inter::predict_luma_block_high_precision(
-            cb_x,
-            cb_y,
-            cb_w,
-            cb_h,
-            &ref_a.frame.luma,
-            mv_a,
-            bit_depth,
-        )?;
-        let hp_b_luma = crate::inter::predict_luma_block_high_precision(
-            cb_x,
-            cb_y,
-            cb_w,
-            cb_h,
-            &ref_b.frame.luma,
-            mv_b,
-            bit_depth,
-        )?;
+        let hp_a_luma = self
+            .sampling
+            .luma(cb_x, cb_y, cb_w, cb_h, false)
+            .hp(&ref_a.frame.luma, mv_a)?;
+        let hp_b_luma = self
+            .sampling
+            .luma(cb_x, cb_y, cb_w, cb_h, false)
+            .hp(&ref_b.frame.luma, mv_b)?;
 
         if crate::dbg_env::var_os("H266_DBG_GPM").is_some() {
             eprintln!(
@@ -11749,42 +11589,22 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
             let cb_h_c = cb_h / sh;
             let cb_x_c = cb_x / sw;
             let cb_y_c = cb_y / sh;
-            let hp_a_cb = crate::inter::predict_chroma_block_high_precision(
-                cb_x_c,
-                cb_y_c,
-                cb_w_c,
-                cb_h_c,
-                &ref_a.frame.cb,
-                mv_a,
-                bit_depth,
-            )?;
-            let hp_b_cb = crate::inter::predict_chroma_block_high_precision(
-                cb_x_c,
-                cb_y_c,
-                cb_w_c,
-                cb_h_c,
-                &ref_b.frame.cb,
-                mv_b,
-                bit_depth,
-            )?;
-            let hp_a_cr = crate::inter::predict_chroma_block_high_precision(
-                cb_x_c,
-                cb_y_c,
-                cb_w_c,
-                cb_h_c,
-                &ref_a.frame.cr,
-                mv_a,
-                bit_depth,
-            )?;
-            let hp_b_cr = crate::inter::predict_chroma_block_high_precision(
-                cb_x_c,
-                cb_y_c,
-                cb_w_c,
-                cb_h_c,
-                &ref_b.frame.cr,
-                mv_b,
-                bit_depth,
-            )?;
+            let hp_a_cb = self
+                .sampling
+                .chroma(cb_x_c, cb_y_c, cb_w_c, cb_h_c)
+                .hp(&ref_a.frame.cb, mv_a)?;
+            let hp_b_cb = self
+                .sampling
+                .chroma(cb_x_c, cb_y_c, cb_w_c, cb_h_c)
+                .hp(&ref_b.frame.cb, mv_b)?;
+            let hp_a_cr = self
+                .sampling
+                .chroma(cb_x_c, cb_y_c, cb_w_c, cb_h_c)
+                .hp(&ref_a.frame.cr, mv_a)?;
+            let hp_b_cr = self
+                .sampling
+                .chroma(cb_x_c, cb_y_c, cb_w_c, cb_h_c)
+                .hp(&ref_b.frame.cr, mv_b)?;
             let ctx_chroma = GpmContext::new(
                 cb_w_c,
                 cb_h_c,

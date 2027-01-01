@@ -6,9 +6,9 @@ Pure-Rust **H.266 / VVC** (ITU-T H.266 | ISO/IEC 23090-3) codec for
 oxideav. Zero C dependencies, no FFI, no `*-sys` crates.
 
 The registry decoder accepts Annex B or `vvcC` packets and returns pictures
-in output order. It matches **73 of 86** staged JVET streams byte for byte,
-including adaptive colour transform and long-term references. The other
-13 require reference picture resampling or inter-layer prediction.
+in output order. It matches **77 of 86** staged JVET streams byte for byte,
+including adaptive colour transform, long-term references and reference
+picture resampling. Nine streams need inter-layer prediction.
 
 The encoder supports still images and IDR + P sequences, 8-bit and 10-bit
 samples and all four chroma formats. It writes configuration records, colour

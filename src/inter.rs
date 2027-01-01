@@ -61,6 +61,7 @@
 use oxideav_core::{Error, Result};
 
 use crate::reconstruct::{PictureBuffer, PicturePlane};
+pub(crate) mod rpr;
 
 /// 1/16-pel motion vector (§8.5.2 fractional-sample accuracy).
 ///

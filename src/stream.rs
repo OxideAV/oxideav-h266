@@ -97,6 +97,7 @@ pub const MAX_SEI_MESSAGES_PER_PICTURE: usize = 64;
 
 /// A reference picture retained in the decoded-picture buffer.
 struct DpbEntry {
+    layer: u8,
     poc: i32,
     frame: std::sync::Arc<PictureBuffer>,
     motion: Option<std::sync::Arc<MotionField>>,
@@ -139,6 +140,7 @@ fn ref_geometry(pps: &PicParameterSet) -> [i64; 6] {
 
 /// One picture's NAL bundle while its slices are being collected.
 struct PictureUnit {
+    layer: u8,
     nal_type: NalUnitType,
     temporal_id: u8,
     ph: PictureHeader,
@@ -146,6 +148,15 @@ struct PictureUnit {
     slices: Vec<StatefulSliceHeader>,
     /// SEI messages of the picture (prefix, then suffix).
     sei: Vec<SeiPayload>,
+}
+
+/// Each layer has its own random-access state, POC anchor and persistent
+/// metadata. A sibling IDR must leave those intact.
+#[derive(Clone, Copy, Default)]
+struct LayerState {
+    prev_tid0: Option<(u32, i32)>,
+    discard_rasl: bool,
+    sei: ClvsSeiState,
 }
 
 /// Annex-B VVC elementary-stream decoder (stream-level glue over the
@@ -171,17 +182,8 @@ pub struct StreamDecoder {
     lmcs_apss: HashMap<u8, LmcsData>,
     sl_apss: HashMap<u8, ScalingListData>,
     dpb: Vec<DpbEntry>,
-    /// (PicOrderCntLsb, PicOrderCntMsb) of `prevTid0Pic` (§8.3.1).
-    prev_tid0: Option<(u32, i32)>,
-    /// True when the next IRAP/GDR picture starts a new CLVS (stream
-    /// start / after end-of-sequence).
-    clvss_pending: bool,
-    /// True while RASL pictures associated with the last IRAP must be
-    /// discarded (the IRAP was a CLVSS CRA — its leading pictures
-    /// reference pictures from before the random-access point).
-    discard_rasl: bool,
+    layers: HashMap<u8, LayerState>,
     cvs_idx: u32,
-    started: bool,
     /// r477 — the picture header NAL waiting for its first slice
     /// (separate-PH streams), held across [`Self::push_nal`] calls.
     pending_ph: Option<PictureHeader>,
@@ -200,8 +202,6 @@ pub struct StreamDecoder {
     /// r487 — prefix SEI messages waiting for the picture they
     /// precede.
     pending_sei: Vec<SeiPayload>,
-    /// r487 — SEI state that persists to the end of the CLVS.
-    clvs_sei: ClvsSeiState,
     /// r487 — check each picture against its decoded picture hash SEI
     /// message.
     verify_picture_hash: bool,
@@ -307,10 +307,7 @@ impl OutputInfo {
 
 impl StreamDecoder {
     pub fn new() -> Self {
-        Self {
-            clvss_pending: true,
-            ..Default::default()
-        }
+        Self::default()
     }
 
     /// r477 — cap the picture area (`pps_pic_width_in_luma_samples ×
@@ -393,7 +390,8 @@ impl StreamDecoder {
     /// through `sink`.
     pub fn end_of_sequence(&mut self, sink: &mut dyn FnMut(DecodedPicture)) -> Result<()> {
         self.finish_picture(sink)?;
-        self.clvss_pending = true;
+        self.layers.clear();
+        self.dpb.clear();
         Ok(())
     }
 
@@ -405,13 +403,10 @@ impl StreamDecoder {
     /// new CLVS.
     pub fn reset_pictures(&mut self) {
         self.dpb.clear();
-        self.prev_tid0 = None;
         self.pending_ph = None;
         self.cur = None;
         self.pending_sei.clear();
-        self.clvss_pending = true;
-        self.discard_rasl = false;
-        self.started = false;
+        self.layers.clear();
     }
 
     fn check_area(&self, what: &str, w: u64, h: u64) -> Result<()> {
@@ -516,7 +511,8 @@ impl StreamDecoder {
             }
             NalUnitType::EosNut | NalUnitType::EobNut => {
                 self.finish_picture(sink)?;
-                self.clvss_pending = true;
+                self.layers.clear();
+                self.dpb.clear();
             }
             _ if t.is_vcl() => {
                 let rbsp = extract_rbsp(payload);
@@ -546,6 +542,7 @@ impl StreamDecoder {
                         .cloned()
                         .ok_or_else(|| Error::invalid("h266 stream: embedded PH missing"))?;
                     self.cur = Some(PictureUnit {
+                        layer: header.nuh_layer_id,
                         nal_type: t,
                         temporal_id,
                         ph,
@@ -557,6 +554,7 @@ impl StreamDecoder {
                     self.finish_picture(sink)?;
                     let sh = self.parse_slice_with_ph(&rbsp, &ph, t)?;
                     self.cur = Some(PictureUnit {
+                        layer: header.nuh_layer_id,
                         nal_type: t,
                         temporal_id,
                         ph,
@@ -708,12 +706,10 @@ impl StreamDecoder {
 
     /// §8.3.1 — PicOrderCntVal.
     fn derive_poc(
-        &self,
+        previous: Option<(u32, i32)>,
         sps: &SeqParameterSet,
         ph: &PictureHeader,
         is_clvss: bool,
-        nal_type: NalUnitType,
-        temporal_id: u8,
     ) -> i32 {
         let lsb_bits = sps.sps_log2_max_pic_order_cnt_lsb_minus4 as u32 + 4;
         let max_lsb = 1i32 << lsb_bits;
@@ -722,7 +718,7 @@ impl StreamDecoder {
             ph.ph_poc_msb_cycle_val as i32 * max_lsb
         } else if is_clvss {
             0
-        } else if let Some((prev_lsb, prev_msb)) = self.prev_tid0 {
+        } else if let Some((prev_lsb, prev_msb)) = previous {
             let prev_lsb = prev_lsb as i32;
             if lsb < prev_lsb && prev_lsb - lsb >= max_lsb / 2 {
                 prev_msb + max_lsb
@@ -734,7 +730,6 @@ impl StreamDecoder {
         } else {
             0
         };
-        let _ = (nal_type, temporal_id);
         msb + lsb
     }
 
@@ -745,19 +740,25 @@ impl StreamDecoder {
         built: &[BuiltRefPicEntry],
         active: usize,
         max_poc_lsb: i32,
-        geometry: [i64; 6],
+        layer: u8,
     ) -> Result<Vec<ReferencePicture>> {
         let mut out = Vec::new();
         for entry in built.iter().take(active) {
             let found = match entry.kind {
-                RefPicKind::ShortTerm => self.dpb.iter().find(|d| d.poc == entry.poc),
+                RefPicKind::ShortTerm => self
+                    .dpb
+                    .iter()
+                    .find(|d| d.layer == layer && d.poc == entry.poc),
                 RefPicKind::LongTerm => {
                     if entry.is_poc_lsb_only {
+                        self.dpb.iter().find(|d| {
+                            d.layer == layer
+                                && d.poc & (max_poc_lsb - 1) == entry.poc & (max_poc_lsb - 1)
+                        })
+                    } else {
                         self.dpb
                             .iter()
-                            .find(|d| d.poc & (max_poc_lsb - 1) == entry.poc & (max_poc_lsb - 1))
-                    } else {
-                        self.dpb.iter().find(|d| d.poc == entry.poc)
+                            .find(|d| d.layer == layer && d.poc == entry.poc)
                     }
                 }
                 RefPicKind::InterLayer => {
@@ -773,18 +774,6 @@ impl StreamDecoder {
                     self.dpb.iter().map(|d| d.poc).collect::<Vec<_>>()
                 ))
             })?;
-            // §8.3.2 / §8.5.6.3.1 — a reference coded at another size
-            // or under another scaling window is fetched through the
-            // reference picture resampling arm (scaled positions,
-            // Tables 28 – 35), which this decoder does not carry:
-            // refuse instead of predicting from unscaled positions.
-            if found.geometry != geometry {
-                return Err(Error::unsupported(format!(
-                    "h266 stream: reference picture resampling (reference POC {} is {}x{}, \
-                     the current picture {}x{}, or their scaling windows differ) not supported",
-                    found.poc, found.geometry[0], found.geometry[1], geometry[0], geometry[1],
-                )));
-            }
             out.push(ReferencePicture {
                 poc: found.poc,
                 frame: found.frame.clone(),
@@ -862,27 +851,26 @@ impl StreamDecoder {
         );
         let is_idr = matches!(pic.nal_type, NalUnitType::IdrWRadl | NalUnitType::IdrNLp);
         let is_clvss = (is_irap || pic.nal_type == NalUnitType::GdrNut)
-            && (is_idr || self.clvss_pending || !self.started);
-        self.started = true;
+            && (is_idr || !self.layers.contains_key(&pic.layer));
         if is_clvss {
-            // New CLVS: prior pictures are gone (their POC domain
-            // ends). Output ordering restarts with the new CVS index.
-            self.dpb.clear();
-            self.prev_tid0 = None;
-            self.cvs_idx += 1;
-            self.clvss_pending = false;
-            self.discard_rasl = is_irap && !is_idr; // CLVSS CRA → drop its RASLs
-            self.clvs_sei = ClvsSeiState::default();
-        } else if is_irap || pic.nal_type == NalUnitType::GdrNut {
-            self.discard_rasl = false;
+            // IDRs in successive layers of the same access unit share
+            // an output-order domain. Restart on the first layer.
+            if self.layers.is_empty() || self.layers.keys().min() == Some(&pic.layer) {
+                self.cvs_idx += 1;
+            }
+            self.dpb.retain(|d| d.layer != pic.layer);
+            self.layers.remove(&pic.layer);
         }
-
-        let poc = self.derive_poc(&sps, ph, is_clvss, pic.nal_type, pic.temporal_id);
+        let layer = self.layers.entry(pic.layer).or_default();
+        if is_irap || pic.nal_type == NalUnitType::GdrNut {
+            layer.discard_rasl = is_clvss && is_irap && !is_idr;
+        }
+        let poc = Self::derive_poc(layer.prev_tid0, &sps, ph, is_clvss);
         let max_poc_lsb = 1i32 << (sps.sps_log2_max_pic_order_cnt_lsb_minus4 as u32 + 4);
 
         // RASL pictures of a CLVSS CRA reference pre-RAP pictures that
         // were never decoded — the spec discards them.
-        if pic.nal_type == NalUnitType::RaslNut && self.discard_rasl {
+        if pic.nal_type == NalUnitType::RaslNut && layer.discard_rasl {
             return Ok(());
         }
 
@@ -890,24 +878,24 @@ impl StreamDecoder {
         for m in &sei {
             match m {
                 SeiPayload::MasteringDisplayColourVolume(v) => {
-                    self.clvs_sei.mastering_display = Some(*v);
+                    layer.sei.mastering_display = Some(*v);
                 }
                 SeiPayload::ContentLightLevelInfo(v) => {
-                    self.clvs_sei.content_light_level = Some(*v);
+                    layer.sei.content_light_level = Some(*v);
                 }
                 SeiPayload::AlternativeTransferCharacteristics {
                     preferred_transfer_characteristics,
                 } => {
-                    self.clvs_sei.preferred_transfer_characteristics =
+                    layer.sei.preferred_transfer_characteristics =
                         Some(*preferred_transfer_characteristics);
                 }
                 _ => {}
             }
         }
         let output_info = OutputInfo {
-            mastering_display: self.clvs_sei.mastering_display,
-            content_light_level: self.clvs_sei.content_light_level,
-            preferred_transfer_characteristics: self.clvs_sei.preferred_transfer_characteristics,
+            mastering_display: layer.sei.mastering_display,
+            content_light_level: layer.sei.content_light_level,
+            preferred_transfer_characteristics: layer.sei.preferred_transfer_characteristics,
             ..OutputInfo::from_sps(&sps)
         };
         self.last_output_info = Some(output_info);
@@ -1261,19 +1249,20 @@ impl StreamDecoder {
                     ph.ph_joint_cbcr_sign_flag,
                 );
             }
+            walker.sampling = Default::default();
             if sh.sh_slice_type != SliceType::I {
                 let geometry = ref_geometry(&pps);
                 let l0 = self.resolve_list(
                     &built[0],
                     sh.num_ref_idx_active[0] as usize,
                     max_poc_lsb,
-                    geometry,
+                    pic.layer,
                 )?;
                 let l1 = self.resolve_list(
                     &built[1],
                     sh.num_ref_idx_active[1] as usize,
                     max_poc_lsb,
-                    geometry,
+                    pic.layer,
                 )?;
                 if crate::dbg_env::var_os("H266_DBG_RPL").is_some() {
                     eprintln!(
@@ -1294,6 +1283,18 @@ impl StreamDecoder {
                         if entry.kind == RefPicKind::LongTerm {
                             walker.mark_long_term(reference.poc);
                         }
+                    }
+                }
+                for entry in &self.dpb {
+                    if entry.geometry != geometry
+                        && l0
+                            .iter()
+                            .chain(&l1)
+                            .any(|reference| std::sync::Arc::ptr_eq(&entry.frame, &reference.frame))
+                    {
+                        walker
+                            .sampling
+                            .add(&entry.frame, geometry, entry.geometry, &sps)?;
                     }
                 }
                 walker.set_ref_pic_list_l0(l0);
@@ -1399,18 +1400,20 @@ impl StreamDecoder {
         // else "unused for reference" when the lists are built).
         if !union_refs.is_empty() {
             self.dpb.retain(|d| {
-                union_refs.iter().any(|&(p, lsb_only)| {
-                    if lsb_only {
-                        d.poc & (max_poc_lsb - 1) == p & (max_poc_lsb - 1)
-                    } else {
-                        d.poc == p
-                    }
-                })
+                d.layer != pic.layer
+                    || union_refs.iter().any(|&(p, lsb_only)| {
+                        if lsb_only {
+                            d.poc & (max_poc_lsb - 1) == p & (max_poc_lsb - 1)
+                        } else {
+                            d.poc == p
+                        }
+                    })
             });
         }
 
         // Store the current picture for future reference.
         self.dpb.push(DpbEntry {
+            layer: pic.layer,
             poc,
             frame: std::sync::Arc::new(out.clone()),
             motion: Some(std::sync::Arc::new(motion)),
@@ -1423,7 +1426,7 @@ impl StreamDecoder {
         {
             let lsb = ph.ph_pic_order_cnt_lsb;
             let msb = poc - lsb as i32;
-            self.prev_tid0 = Some((lsb, msb));
+            self.layers.entry(pic.layer).or_default().prev_tid0 = Some((lsb, msb));
         }
 
         // Conformance crop (§7.4.3.5: the PPS window applies when

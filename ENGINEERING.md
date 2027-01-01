@@ -252,8 +252,8 @@ parse is dropped. Every other `payloadType` is reported as
 **The picture hash as a conformance oracle** — independent of the
 `.opl` sidecars, the expected values travel inside the bitstreams:
 `tests/r487_picture_hash.rs` decodes the staged JVET conformance
-streams with the check on. Of the 73 supported streams, 72 carry MD5
-hashes on every picture. All 2,433 match. The 17 pictures in `OPI_A_1`
+streams with the check on. Of the 77 supported streams, 76 carry MD5
+hashes on every picture. All 2,453 match. The 17 pictures in `OPI_A_1`
 are checked against the external output list. The encoder's own hash
 messages (all three methods, every chroma format, 8 and 10 bits, padded
 geometries) verify the same way, and a black-box decoder decodes the
@@ -1097,9 +1097,15 @@ decode end-to-end.
 ## Decoder conformance
 
 The expanded corpus has 86 streams. The direct and registry decoders
-reproduce 73 streams byte for byte against the output lists. Eight streams
-require reference picture resampling and five require inter-layer
-references. The tests check the specific unsupported tool on each.
+reproduce 77 streams byte for byte against the output lists. Nine require
+inter-layer references. Each test checks for that specific diagnostic.
+
+The four RPR sequences exercise 20 pictures with resolution changes.
+Reference sampling uses the current and reference scaling windows, separate
+horizontal and vertical filter choices and signed fractional positions.
+Affine chroma restarts the interpolation step at the group origin, which
+matters at nonintegral ratios. Independent layers keep separate reference
+pictures, POC history and persistent SEI messages.
 
 All 103 pictures in `ACT_A_3` and `ACT_B_3` match. Adaptive colour
 transform operates on signed residuals in single-tree 4:4:4 blocks.
@@ -1181,17 +1187,8 @@ hash SEI messages inside the streams (`tests/r487_picture_hash.rs`,
 | `RAP_A_1` | 416x240 | 1 | pass | CRA + RASL (RASL expected discarded) |
 | `RAP_B_1` | 416x240 | 33 | pass | CRA + RASL + trailing |
 
-What the staged set does not reach — the remaining decoder refusals
-are typed `Unsupported` errors, never wrong pictures:
-
-| Tool | State |
-| --- | --- |
-| Reference picture resampling (a reference coded at another size or under another scaling window, §8.5.6.3.1 scaled arm, Tables 28 – 35) | **unsupported** — refused at reference list construction since r490 (such a reference used to be read at unscaled positions); no staged stream |
-| Multilayer (inter-layer reference pictures, `nuh_layer_id > 0` output) | **unsupported** — refused at reference list construction; no staged stream |
-| Adaptive colour transform (`sps_act_enabled_flag`, `cu_act_enabled_flag`) | **unsupported** — refused at the first coding unit of such a sequence (the §8.7.4.6 inverse transform itself exists); no staged stream |
-| Slices of one picture with different deblocking parameters | **unsupported** — refused at the second slice; no staged stream |
-| Palette mode, sign data hiding, explicit long-term reference pictures | implemented; exercised by this crate's encoder and a black-box decoder (palette, sign hiding) or by construction only (long-term entries) — no staged stream |
-| Bit depths above 10 | the reconstruction is generic over 8 – 16 bits; no staged stream above 10 bits |
+The decoder still rejects slices of one picture that use different
+deblocking parameters. The staged streams cover up to 10 bits per sample.
 
 ## JVET conformance triage (r434, re-triaged every round since)
 
