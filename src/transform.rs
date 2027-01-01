@@ -1288,10 +1288,26 @@ pub fn scaling_and_transformation(
 
 /// §8.7.2 eqs. 1131 and 1132 derive the uncoded chroma component
 /// from a single inverse transform of the coded block.
-pub(crate) fn joint_partner(coded: &[i32], mode: TuCResMode, negate: bool) -> Vec<i32> {
+fn joint_partner(coded: &[i32], mode: TuCResMode, negate: bool) -> Vec<i32> {
     let sign = if negate { -1 } else { 1 };
     let shift = u32::from(mode != TuCResMode::CbCrCoded);
     coded.iter().map(|&r| (sign * r) >> shift).collect()
+}
+
+/// Return both chroma planes in Cb, Cr order after a single inverse
+/// transform. LMCS and colour conversion use the unmodified pair.
+pub(crate) fn joint_chroma(
+    coded: Vec<i32>,
+    mode: TuCResMode,
+    negate: bool,
+) -> (Vec<i32>, Vec<i32>) {
+    debug_assert_ne!(mode, TuCResMode::None);
+    let other = joint_partner(&coded, mode, negate);
+    if mode == TuCResMode::CrCoded {
+        (other, coded)
+    } else {
+        (coded, other)
+    }
 }
 
 /// Apply the 32-point DST-VII (§8.7.4.4 eq. 1178 with the §8.7.4.5
@@ -2082,6 +2098,35 @@ mod tests {
         // Mode 3 → Cr is coded.
         assert_eq!(derive_coded_c_idx(1, TuCResMode::CrCoded), 2);
         assert_eq!(derive_coded_c_idx(2, TuCResMode::CrCoded), 2);
+    }
+
+    #[test]
+    fn joint_pair_matches_individual_chroma_transforms() {
+        let d: Vec<_> = (-8..8).map(|i| i * 217).collect();
+        for mode in [
+            TuCResMode::CbCoded,
+            TuCResMode::CbCrCoded,
+            TuCResMode::CrCoded,
+        ] {
+            for negate in [false, true] {
+                for coded in [
+                    CodedTransform::Skip,
+                    CodedTransform::Transform {
+                        non_zero_w: 4,
+                        non_zero_h: 4,
+                        tr_type_hor: TrType::DctII,
+                        tr_type_ver: TrType::DctII,
+                    },
+                ] {
+                    let transform = |idx| {
+                        scaling_and_transformation(idx, mode, negate, 4, 4, &d, coded, 10, 15)
+                            .unwrap()
+                    };
+                    let result = joint_chroma(transform(derive_coded_c_idx(1, mode)), mode, negate);
+                    assert_eq!(result, (transform(1), transform(2)));
+                }
+            }
+        }
     }
 
     #[test]

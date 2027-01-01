@@ -153,12 +153,7 @@ impl CtuWalker<'_, '_> {
             mode => {
                 let cr_coded = mode == TuCResMode::CrCoded;
                 let coded = self.act_plane(info, tu, if cr_coded { 2 } else { 1 }, bit_depth)?;
-                let other = crate::transform::joint_partner(&coded, mode, self.ph_joint_cbcr_sign);
-                if cr_coded {
-                    (other, coded)
-                } else {
-                    (coded, other)
-                }
+                crate::transform::joint_chroma(coded, mode, self.ph_joint_cbcr_sign)
             }
         };
         act_residual_modification(tu.w, tu.h, y, &mut cb, &mut cr, bit_depth)?;

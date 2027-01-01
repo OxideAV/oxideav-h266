@@ -11306,18 +11306,19 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
             }
         };
         // Derive and add each chroma component's residual.
-        for c_idx in [1u32, 2u32] {
-            let mut res = scaling_and_transformation(
-                c_idx,
-                mode,
-                self.ph_joint_cbcr_sign,
-                c_w,
-                c_h,
-                &d,
-                coded,
-                bit_depth,
-                log2_tr_range,
-            )?;
+        let samples = scaling_and_transformation(
+            coded_c_idx,
+            mode,
+            self.ph_joint_cbcr_sign,
+            c_w,
+            c_h,
+            &d,
+            coded,
+            bit_depth,
+            log2_tr_range,
+        )?;
+        let (cb, cr) = crate::transform::joint_chroma(samples, mode, self.ph_joint_cbcr_sign);
+        for (c_idx, mut res) in [(1u32, cb), (2, cr)] {
             // §8.7.5.3 eqs. 1219 / 1220 — the scaling applies to the
             // §8.7.2-derived `resSamples` of BOTH components (the
             // `tu_joint_cbcr_residual_flag` arm of `tuCbfChroma`).
@@ -11483,18 +11484,19 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
                 tr_type_ver: TrType::DctII,
             }
         };
-        for c_idx in [1u32, 2u32] {
-            let mut res = scaling_and_transformation(
-                c_idx,
-                mode,
-                self.ph_joint_cbcr_sign,
-                c_w,
-                c_h,
-                &d,
-                coded,
-                bit_depth,
-                log2_tr_range,
-            )?;
+        let samples = scaling_and_transformation(
+            coded_c_idx,
+            mode,
+            self.ph_joint_cbcr_sign,
+            c_w,
+            c_h,
+            &d,
+            coded,
+            bit_depth,
+            log2_tr_range,
+        )?;
+        let (cb, cr) = crate::transform::joint_chroma(samples, mode, self.ph_joint_cbcr_sign);
+        for (c_idx, mut res) in [(1u32, cb), (2, cr)] {
             if let Some(vs) = lmcs_cvs {
                 lmcs_scale_chroma_residuals(&mut res, vs, bit_depth);
             }
