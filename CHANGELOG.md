@@ -4,6 +4,17 @@ All notable changes to this crate are recorded here.
 
 ## [Unreleased]
 
+## [0.0.16](https://github.com/OxideAV/oxideav-h266/compare/v0.0.15...v0.0.16) - 2027-01-01
+
+### Fixed
+
+- retain VVC long-term reference markings for temporal and bidirectional prediction
+
+### Other
+
+- check 86 JVET streams through the decoder and registry with exact tool diagnostics
+- use a reproducible scalar VVC decoder for external pixel checks
+
 ## [0.0.15](https://github.com/OxideAV/oxideav-h266/compare/v0.0.14...v0.0.15) - 2026-12-27
 
 ### Other
