@@ -252,8 +252,9 @@ parse is dropped. Every other `payloadType` is reported as
 **The picture hash as a conformance oracle** — independent of the
 `.opl` sidecars, the expected values travel inside the bitstreams:
 `tests/r487_picture_hash.rs` decodes the staged JVET conformance
-streams with the check on. **56 / 56 streams carry an MD5 hash on every
-picture and all 1777 / 1777 pictures match.** The encoder's own hash
+streams with the check on. Of the 71 supported streams, 70 carry MD5
+hashes on every picture. All 2,330 match. The 17 pictures in `OPI_A_1`
+are checked against the external output list. The encoder's own hash
 messages (all three methods, every chroma format, 8 and 10 bits, padded
 geometries) verify the same way, and a black-box decoder decodes the
 VUI + hash streams to the encoder's reconstruction and reports the
@@ -1093,9 +1094,22 @@ at the edges, coded boundary BT, implicit-BT `depthOffset`,
 implicit-level `cqtDepth`), so non-CTB-multiple picture layouts
 decode end-to-end.
 
-## Decoder conformance table (r490)
+## Decoder conformance
 
-Every staged JVET conformance stream
+The expanded corpus has 86 streams. The direct and registry decoders
+reproduce 71 streams byte for byte against the output lists. Two streams
+require adaptive colour transform, eight require reference picture
+resampling and five require inter-layer references. The tests check the
+specific unsupported tool on each of those 15 streams.
+
+For `LTRP_A_3`, all 80 pictures match. The motion field retains each
+reference's long-term status when the picture is decoded. Temporal
+prediction rejects mixed short-term and long-term pairs and omits
+distance scaling when both references are long-term.
+
+### Original r490 corpus
+
+The original JVET conformance streams
 (`docs/video/h266/conformance/streams/` in the workspace, 56 streams,
 1777 pictures), decoded three ways: against the `.opl` per-plane MD5
 sidecars (`tests/jvet_conformance.rs`), against the decoded picture

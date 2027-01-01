@@ -11,6 +11,9 @@
 
 use std::path::PathBuf;
 
+#[path = "common/jvet.rs"]
+mod jvet;
+
 fn corpus_dir() -> Option<PathBuf> {
     if let Ok(d) = std::env::var("H266_CONFORMANCE_DIR") {
         let p = PathBuf::from(d);
@@ -351,11 +354,9 @@ fn triage_stream(dir: &std::path::Path, name: &str) -> Verdict {
             return Verdict::Error(format!("panic: {msg}"));
         }
         Ok(Err(e)) => {
-            let msg = format!("{e}");
-            return if msg.contains("nsupported") {
-                Verdict::Unsupported(msg)
-            } else {
-                Verdict::Error(msg)
+            return match e {
+                oxideav_core::Error::Unsupported(msg) => Verdict::Unsupported(msg),
+                other => Verdict::Error(other.to_string()),
             };
         }
         Ok(Ok(())) => {}
@@ -472,6 +473,12 @@ fn corpus_decode_triage() {
             Verdict::Unsupported(_) => 'U',
             Verdict::Error(_) => 'E',
         };
+        if let Some(feature) = jvet::unsupported_feature(name) {
+            if !matches!(v, Verdict::Unsupported(msg) if msg.contains(feature)) {
+                drift.push(format!("{name}: expected unsupported {feature}, got {v:?}"));
+            }
+            continue;
+        }
         match expected.get(name.as_str()) {
             Some(&e) if e == tag => {}
             Some(&e) => drift.push(format!("{name}: expected {e}, got {tag} ({v:?})")),
@@ -490,23 +497,23 @@ fn corpus_decode_triage() {
 /// fail the harness. Classes: P = pass (byte-exact vs .opl),
 /// F = fail (decodes, diverges), U = unsupported tool, E = error.
 const EXPECTED_VERDICTS: &[(&str, char)] = &[
-    // r449: EVERY intra picture in the corpus is byte-exact. Three
-    // root causes closed the former "data-dependent intra deblock
-    // tail" + the poc-0 chroma family: (1) the §8.8.3.2 – §8.8.3.5
-    // deblock driver was rebuilt as the spec's per-CU edge walk —
-    // interior ISP / SBT transform-block edges now filter, every
-    // maxFilterLength derives from TRANSFORM-BLOCK dims, and edges
-    // process in geometric order (the §8.8.3.1 same-direction data
-    // dependency); (2) the §8.7.5.3 eq. 1216 invAvgLuma summed
-    // native-BitDepth samples through a stale `<< (BitDepth − 8)`
-    // lift, wrecking LMCS chroma residual scaling on every >8-bit
-    // wire; (3) §7.4.3.18 CC-ALF coefficients are MAPPED
-    // (±2^(abs − 1)) — the parse used the raw magnitude. The
-    // remaining F rows all first diverge on their first INTER
-    // picture (poc 1 plane Y — under triage); the E rows are the
-    // post-affine-gate parse desync family; the U rows are
-    // subpictures / 4:2:2 / 4:4:4 / explicit WP / per-slice
-    // loop-filter divergence.
+    // Additional JVET streams. Known unsupported tools are checked
+    // separately against their specific diagnostics in common/jvet.rs.
+    ("ACTPIC_A_3", 'P'),
+    ("ACTPIC_B_3", 'P'),
+    ("ACTPIC_C_3", 'P'),
+    ("DPB_A_2", 'P'),
+    ("DPB_B_2", 'P'),
+    ("FIELD_A_4", 'P'),
+    ("FIELD_B_2", 'P'),
+    ("HLG_A_4", 'P'),
+    ("LTRP_A_3", 'P'),
+    ("OLS_A_5", 'P'),
+    ("OPI_A_1", 'P'),
+    ("PALETTE_B_2", 'P'),
+    ("PALETTE_D_2", 'P'),
+    ("PHSH_B_1", 'P'),
+    ("PQ_A_1", 'P'),
     ("10b422_B_5", 'P'), // byte-exact (r456 4:2:2 SubWidthC / SubHeightC generalisation)
     ("8b400_A_2", 'P'),  // byte-exact (r450 implicit MaxTbSizeY deblock tiling)
     ("8b420_A_2", 'P'),  // byte-exact (r452 §8.5.2.1 collapsed-list motion clear)

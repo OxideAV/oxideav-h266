@@ -1,5 +1,5 @@
 //! r487 — the decoded picture hash SEI message (Rec. ITU-T H.274
-//! §8.8) as a conformance oracle: every picture of every staged
+//! §8.8) as a conformance oracle: every picture of every supported
 //! conformance stream that carries the message must match it — MD5,
 //! CRC or checksum, per colour component, over the whole decoded
 //! picture. This is independent of the `.opl` sidecars the other
@@ -17,6 +17,9 @@ use oxideav_h266::picture_hash::{PictureHashMethod, PictureHashStatus};
 use oxideav_h266::sei_payload::SeiPayload;
 use oxideav_h266::stream::{DecodedPicture, StreamDecoder};
 
+#[path = "common/jvet.rs"]
+mod jvet;
+
 fn corpus_dir() -> Option<PathBuf> {
     if let Ok(d) = std::env::var("H266_CONFORMANCE_DIR") {
         let p = PathBuf::from(d);
@@ -27,10 +30,9 @@ fn corpus_dir() -> Option<PathBuf> {
     p.is_dir().then_some(p)
 }
 
-/// The staged corpus: pictures, pictures carrying a hash message, and
-/// which of the three methods the streams use. Updated when the
-/// corpus changes.
-const EXPECTED_STREAMS: usize = 56;
+// The original corpus had 56 streams. The expanded corpus adds 15
+// supported streams and 15 explicit unsupported-tool cases.
+const EXPECTED_STREAMS: usize = 86;
 
 #[test]
 fn every_signalled_picture_hash_matches() {
@@ -47,7 +49,14 @@ fn every_signalled_picture_hash_matches() {
         })
         .collect();
     names.sort();
-    assert_eq!(names.len(), EXPECTED_STREAMS);
+    // A partial decode ending in Unsupported is not a hash oracle.
+    // Both the direct and registry tests check those errors separately.
+    let expanded = names.len() != 56;
+    if expanded {
+        assert_eq!(names.len(), EXPECTED_STREAMS);
+    }
+    names.retain(|name| jvet::unsupported_feature(name).is_none());
+    assert_eq!(names.len(), if expanded { 71 } else { 56 });
 
     let mut streams_with_hash = 0usize;
     let mut streams_all_pictures_hashed = 0usize;
@@ -110,5 +119,9 @@ fn every_signalled_picture_hash_matches() {
         names.len()
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert!(streams_with_hash > 0, "no stream carried a picture hash");
+    // OPI_A_1 has no picture hash. The .opl oracle still covers it.
+    assert_eq!(
+        streams_all_pictures_hashed,
+        names.len() - usize::from(expanded)
+    );
 }

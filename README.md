@@ -5,40 +5,30 @@
 Pure-Rust **H.266 / VVC** (ITU-T H.266 | ISO/IEC 23090-3) codec for
 oxideav. Zero C dependencies, no FFI, no `*-sys` crates.
 
-VVC is a very large specification (500+ pages); this crate is a
-spec-driven implementation. It provides a complete NAL framing +
-parameter-set parsing layer, a decoder that reconstructs every staged
-JVET conformance stream byte-exactly (the intra tools and the full
-inter tool chain — affine merge + non-merge, SbTMVP, GPM, MMVD, CIIP,
-SMVD, AMVR incl. the affine arm, BCW, BDOF, PROF, DMVR), a stills
-(all-intra) encoder for any geometry and chroma format at 8 – 10 bits,
-lossy and lossless, with matrix-based intra prediction, intra
-sub-partitions and BDPCM in its decision, and — since r477 — a real
-framework face for both: the registry decoder streams Annex B or
-`vvcC`-framed packets in output order, the registry encoder declares
-its layouts and hands containers a `VvcDecoderConfigurationRecord`.
-The SPS VUI and the SEI messages of Rec. ITU-T H.274 are parsed and
-written: the colour description is stated on the stream parameters,
-the decoded picture hash checks every picture. Since r490 the encoder
-also codes video: IDR pictures followed by P pictures (skip / merge /
-explicit motion vectors, quarter-sample motion search, temporal motion
-vector prediction, an adaptive loop filter decision, an effort ladder)
-in the same conforming stream. B pictures, intra CUs inside
-P pictures and multilayer decoding are not built yet.
+The registry decoder accepts Annex B or `vvcC` packets and returns pictures
+in output order. It matches **71 of 86** staged JVET streams byte for byte,
+including the long-term reference sequence. The other 15 require adaptive
+colour transform, reference picture resampling or inter-layer prediction.
+
+The encoder supports still images and IDR + P sequences, 8-bit and 10-bit
+samples and all four chroma formats. It writes configuration records, colour
+metadata and decoded picture hashes. Inter coding uses quarter-sample search,
+temporal prediction and adaptive loop filtering. B-picture encoding and
+intra blocks within P pictures remain unsupported.
 
 Part of the [oxideav](https://github.com/OxideAV/oxideav-workspace)
 framework but usable standalone.
 
 [Engineering notes](ENGINEERING.md) cover decoder and encoder options, VUI and SEI, conformance and performance.
 
-The registry accepts Annex B or a `vvcC` record in the codec parameters. For inter encoding, set `keyint` above one. P pictures require lossy coding, one tile and one slice, with wavefront processing and palette coding disabled.
+For inter encoding, set `keyint` above one. P pictures require lossy coding, one tile and one slice, with wavefront processing and palette coding disabled.
 
 ## Installation
 
 ```toml
 [dependencies]
 oxideav-core = "0.3"
-oxideav-h266 = "0.0.12"
+oxideav-h266 = "0.0.15"
 ```
 
 ## Usage
