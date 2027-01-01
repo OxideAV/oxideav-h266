@@ -13257,20 +13257,16 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
                 .as_ref()
                 .map(crate::deblock::LadfTable::from_sps),
         };
-        // r447 — §8.8.3.5 per-4×4 motion snapshot for the boundary
-        // strength derivation. Raw field reads (the picture is fully
-        // decoded; the §6.4.4 availability region no longer applies),
-        // with the per-list reference POCs resolved through the active
-        // reference lists per NOTE 1 (identity, not index). The
-        // unrefined MVs are what the field stores (§8.5.1 NOTE). On a
-        // multi-slice picture the lists are the last slice's — the
-        // corpus' multi-slice wires share one RPL per picture.
+        // Boundary strength compares picture identity, independent of
+        // list or index. Inter-layer references share a POC but point to
+        // different frames. Intern the at most 30 active references once.
         let mv_grid = {
-            let poc_of = |pred: bool, list: &[ReferencePicture], idx: i32| -> i32 {
-                if !pred || idx < 0 {
+            let (l0, l1) = deblock_reference_ids(&self.ref_pic_list_l0, &self.ref_pic_list_l1);
+            let picture_of = |pred: bool, list: &[i32], idx: i32| -> i32 {
+                if !pred {
                     return i32::MIN;
                 }
-                list.get(idx as usize).map(|r| r.poc).unwrap_or(i32::MIN)
+                list.get(idx as usize).copied().unwrap_or(i32::MIN)
             };
             let cells: Vec<crate::deblock::DeblockMvCell> = self
                 .motion_field
@@ -13279,8 +13275,8 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
                 .map(|f| crate::deblock::DeblockMvCell {
                     pred_l0: f.pred_flag_l0,
                     pred_l1: f.pred_flag_l1,
-                    poc_l0: poc_of(f.pred_flag_l0, &self.ref_pic_list_l0, f.ref_idx_l0),
-                    poc_l1: poc_of(f.pred_flag_l1, &self.ref_pic_list_l1, f.ref_idx_l1),
+                    poc_l0: picture_of(f.pred_flag_l0, &l0, f.ref_idx_l0),
+                    poc_l1: picture_of(f.pred_flag_l1, &l1, f.ref_idx_l1),
                     mv_l0: (f.mv_l0.x, f.mv_l0.y),
                     mv_l1: (f.mv_l1.x, f.mv_l1.y),
                 })
@@ -13399,9 +13395,41 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
     }
 }
 
+fn deblock_reference_ids(l0: &[ReferencePicture], l1: &[ReferencePicture]) -> (Vec<i32>, Vec<i32>) {
+    let mut frames = Vec::new();
+    let mut ids = |list: &[ReferencePicture]| {
+        list.iter()
+            .map(|r| {
+                let key = std::sync::Arc::as_ptr(&r.frame);
+                if let Some(i) = frames.iter().position(|&p| p == key) {
+                    return i as i32;
+                }
+                frames.push(key);
+                (frames.len() - 1) as i32
+            })
+            .collect::<Vec<_>>()
+    };
+    (ids(l0), ids(l1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deblocking_distinguishes_layers_and_aliases() {
+        let make = || ReferencePicture {
+            poc: 4,
+            frame: std::sync::Arc::new(crate::reconstruct::PictureBuffer::yuv420_filled(8, 8, 0)),
+            motion_field: None,
+        };
+        let a = make();
+        let b = make();
+        let (left, right) = deblock_reference_ids(&[a.clone(), b.clone()], &[b, a]);
+        assert_ne!(left[0], left[1]);
+        assert_eq!(left[0], right[1]);
+        assert_eq!(left[1], right[0]);
+    }
 
     /// r437 — §8.4.5.2.14 numTopRight / numLeftBelow: the CCLM
     /// neighbour extensions stop at the FIRST cell the §6.4.4 probe

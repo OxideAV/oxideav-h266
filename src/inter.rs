@@ -1436,7 +1436,7 @@ pub fn apply_mmvd_to_base_with_poc(
         // eqs. 557 – 560 — identical SIGNED distances: raw on both.
         (offset, offset)
     } else {
-        let sign_rule = if (curr_poc_diff_l0 >= 0) == (curr_poc_diff_l1 >= 0) {
+        let sign_rule = if curr_poc_diff_l0.signum() == curr_poc_diff_l1.signum() {
             offset
         } else {
             MotionVector {
@@ -1946,8 +1946,8 @@ pub(crate) fn fetch_collocated_mv(
     }
     let col_poc_diff = inputs.col_pic.poc.wrapping_sub(col_ref_poc);
     let curr_poc_diff = inputs.current_poc.wrapping_sub(inputs.current_ref_poc);
-    if col_poc_diff == 0 {
-        // Degenerate scaling — spec does not generate a valid Col here.
+    if col_poc_diff == 0 && !long_term {
+        // A zero-distance ILRP is long-term and needs no temporal scaling.
         return None;
     }
 
@@ -5985,6 +5985,23 @@ mod tests {
         let out = apply_mmvd_to_base_with_poc(&base, off, 1, 2, true, false);
         assert_eq!(out.mv_l0, MotionVector::from_int_pel(1, 0));
         assert_eq!(out.mv_l1, MotionVector::from_int_pel(1, 0));
+    }
+
+    #[test]
+    fn mmvd_inter_layer_zero_distance_has_its_own_sign() {
+        let base = MvField {
+            pred_flag_l0: true,
+            pred_flag_l1: true,
+            ..MvField::default()
+        };
+        let off = MotionVector::from_int_pel(1, 0);
+        for other in [-1, 1] {
+            let mv = apply_mmvd_to_base_with_poc(&base, off, other, 0, false, true);
+            assert_eq!(mv.mv_l0, off);
+            assert_eq!(mv.mv_l1, MotionVector::from_int_pel(-1, 0));
+        }
+        let mv = apply_mmvd_to_base_with_poc(&base, off, 0, 0, true, true);
+        assert_eq!((mv.mv_l0, mv.mv_l1), (off, off));
     }
 
     /// Uni-pred-L0 base — only L0 receives the offset; POC distances

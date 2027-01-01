@@ -1,4 +1,4 @@
-//! Reference picture resampling for single-layer motion compensation.
+//! Reference picture resampling for temporal and inter-layer motion compensation.
 //! Keep scaling on the slice, so two pictures sharing a DPB entry can
 //! read it at different scales without changing the reference picture.
 
@@ -130,7 +130,7 @@ impl Axis {
         })
     }
 
-    // `8.5.6.3.1. The origin is rounded with sign symmetry once per
+    // H.266 8.5.6.3.1. The origin is rounded with sign symmetry once per
     // (sub)block. The separately rounded step is in 1/1024 samples.
     fn positions(self, start: u32, mv: i32, chroma: bool) -> (i64, i64) {
         let factor = if chroma { 1 } else { self.sub };

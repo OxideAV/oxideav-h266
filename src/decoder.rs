@@ -204,6 +204,7 @@ struct Shape {
 struct Pending {
     cvs: u32,
     poc: i32,
+    layer: u8,
     /// Packet `pts` the picture inherited, if any.
     packet_pts: Option<i64>,
     frame: VideoFrame,
@@ -519,12 +520,17 @@ impl H266Decoder {
                 _ => None,
             },
         };
+        // Only pictures that this one overtakes in output order wait
+        // an extra picture. The other layers of this AU share its POC.
         for p in &mut self.pending {
-            p.latency += 1;
+            if p.poc > pic.poc {
+                p.latency += 1;
+            }
         }
         self.pending.push(Pending {
             cvs: pic.cvs_idx,
             poc: pic.poc,
+            layer: pic.layer_id,
             packet_pts: self.packet_pts.take(),
             frame,
             shape,
@@ -535,12 +541,16 @@ impl H266Decoder {
         Ok(())
     }
 
-    /// §C.5.2.2 — output while more pictures wait than the SPS allows
+    /// §C.5.2.2 — output while more pictures wait than the active SPS or VPS allows
     /// to be reordered, or one has waited `MaxLatencyPictures`.
     fn bump_by_rules(&mut self) {
         let reorder = self.info.max_num_reorder_pics as usize;
         let max_latency = if self.info.max_latency_increase_plus1 != 0 {
-            Some(self.info.max_num_reorder_pics + self.info.max_latency_increase_plus1 - 1)
+            Some(
+                self.info
+                    .max_num_reorder_pics
+                    .saturating_add(self.info.max_latency_increase_plus1 - 1),
+            )
         } else {
             None
         };
@@ -552,31 +562,42 @@ impl H266Decoder {
             if !(over_reorder || over_latency) || self.pending.is_empty() {
                 break;
             }
-            self.bump_one();
+            self.bump_access_unit();
         }
     }
 
-    /// Output the smallest-POC waiting picture.
-    fn bump_one(&mut self) {
+    /// Output every layer with the smallest POC, in layer ID order.
+    fn bump_access_unit(&mut self) {
         let Some(idx) = self
             .pending
             .iter()
             .enumerate()
-            .min_by_key(|(_, p)| p.poc)
+            .min_by_key(|(_, p)| (p.poc, p.layer))
             .map(|(i, _)| i)
         else {
             return;
         };
-        let p = self.pending.remove(idx);
-        let mut frame = p.frame;
-        frame.pts = Some(self.stamp(p.cvs, p.poc, p.packet_pts));
-        self.ready.push_back((frame, p.shape, p.info));
+        let poc = self.pending[idx].poc;
+        let mut next = Some(idx);
+        while let Some(index) = next {
+            let p = self.pending.remove(index);
+            let mut frame = p.frame;
+            frame.pts = Some(self.stamp(p.cvs, p.poc, p.packet_pts));
+            self.ready.push_back((frame, p.shape, p.info));
+            next = self
+                .pending
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.poc == poc)
+                .min_by_key(|(_, p)| p.layer)
+                .map(|(i, _)| i);
+        }
     }
 
     /// Output every waiting picture in POC order.
     fn bump_all(&mut self) {
         while !self.pending.is_empty() {
-            self.bump_one();
+            self.bump_access_unit();
         }
     }
 

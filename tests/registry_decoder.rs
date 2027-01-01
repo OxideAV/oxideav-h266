@@ -17,9 +17,6 @@ use oxideav_h266::decoder::split_access_units;
 #[path = "common/md5.rs"]
 mod md5;
 
-#[path = "common/jvet.rs"]
-mod jvet;
-
 fn corpus_dir() -> Option<PathBuf> {
     if let Ok(d) = std::env::var("H266_CONFORMANCE_DIR") {
         let p = PathBuf::from(d);
@@ -81,8 +78,7 @@ fn decode_packets(packets: Vec<Vec<u8>>) -> Result<Vec<OutputFrame>, Error> {
                 out.push((v.pts, dec.output_pixel_format(), hashes));
             }
             Ok(Frame::StreamParams(next)) => {
-                // Resolution changes can precede an unsupported scaled
-                // reference. The event announces the next output shape.
+                // The event must announce the next output shape.
                 let active = dec.output_params().expect("announced output parameters");
                 assert!(
                     next.width.is_some() && next.height.is_some() && next.pixel_format.is_some()
@@ -119,13 +115,6 @@ fn check_stream(dir: &Path, name: &str, whole: bool) -> Result<(), String> {
     };
     let n_packets = packets.len();
     let result = decode_packets(packets);
-    if let Some(feature) = jvet::unsupported_feature(name) {
-        return match result {
-            Err(Error::Unsupported(msg)) if msg.contains(feature) => Ok(()),
-            Err(e) => Err(format!("expected unsupported {feature}, got {e}")),
-            Ok(_) => Err(format!("decoded a stream marked unsupported for {feature}")),
-        };
-    }
     let frames = result.map_err(|e| format!("decode error: {e}"))?;
     if frames.len() != opl.len() {
         return Err(format!(
@@ -187,9 +176,6 @@ fn corpus_through_the_registry_per_access_unit() {
     for name in &names {
         let t = std::time::Instant::now();
         match check_stream(&dir, name, false) {
-            Ok(()) if jvet::unsupported_feature(name).is_some() => {
-                println!("{name}: registry UNSUPPORTED as expected")
-            }
             Ok(()) => println!("{name}: registry PASS ({:.1}s)", t.elapsed().as_secs_f64()),
             Err(e) => {
                 println!("{name}: registry FAIL — {e}");
@@ -218,9 +204,6 @@ fn corpus_through_the_registry_whole_stream_packets() {
     let mut failures = Vec::new();
     for name in names.iter().step_by(7) {
         match check_stream(&dir, name, true) {
-            Ok(()) if jvet::unsupported_feature(name).is_some() => {
-                println!("{name}: whole-packet UNSUPPORTED as expected")
-            }
             Ok(()) => println!("{name}: whole-packet PASS"),
             Err(e) => failures.push(format!("{name}: {e}")),
         }

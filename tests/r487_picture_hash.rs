@@ -17,9 +17,6 @@ use oxideav_h266::picture_hash::{PictureHashMethod, PictureHashStatus};
 use oxideav_h266::sei_payload::SeiPayload;
 use oxideav_h266::stream::{DecodedPicture, StreamDecoder};
 
-#[path = "common/jvet.rs"]
-mod jvet;
-
 fn corpus_dir() -> Option<PathBuf> {
     if let Ok(d) = std::env::var("H266_CONFORMANCE_DIR") {
         let p = PathBuf::from(d);
@@ -30,8 +27,7 @@ fn corpus_dir() -> Option<PathBuf> {
     p.is_dir().then_some(p)
 }
 
-// The original corpus had 56 streams. The expanded corpus adds 17
-// supported streams and 13 explicit unsupported-tool cases.
+// The original corpus had 56 streams. The expanded set adds 30.
 const EXPECTED_STREAMS: usize = 86;
 
 #[test]
@@ -49,14 +45,10 @@ fn every_signalled_picture_hash_matches() {
         })
         .collect();
     names.sort();
-    // A partial decode ending in Unsupported is not a hash oracle.
-    // Both the direct and registry tests check those errors separately.
     let expanded = names.len() != 56;
     if expanded {
         assert_eq!(names.len(), EXPECTED_STREAMS);
     }
-    names.retain(|name| jvet::unsupported_feature(name).is_none());
-    assert_eq!(names.len(), if expanded { 77 } else { 56 });
 
     let mut streams_with_hash = 0usize;
     let mut streams_all_pictures_hashed = 0usize;

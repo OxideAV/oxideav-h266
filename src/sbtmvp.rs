@@ -766,7 +766,7 @@ pub(crate) fn derive_collocated_mv_subblock(
     let col_poc_diff = inputs.col_pic_poc.wrapping_sub(col_ref_poc);
     let curr_poc_diff = inputs.curr_pic_poc.wrapping_sub(curr_ref_poc);
 
-    if col_poc_diff == 0 {
+    if col_poc_diff == 0 && !long_term {
         // Degenerate scaling (division by zero in eq. 601).
         return (MotionVector::ZERO, false);
     }
@@ -1639,6 +1639,25 @@ mod tests {
                 col: &[4]
             }),
             (MotionVector::ZERO, false)
+        );
+    }
+
+    #[test]
+    fn inter_layer_subblock_keeps_zero_distance_motion() {
+        let inputs = fuse_inputs(0, 0, SliceType::P, &|_, _| Some(8));
+        let mv = MotionVector::from_int_pel(1, 2);
+        assert_eq!(
+            derive_collocated_mv_subblock(
+                col_inter_l0(mv),
+                0,
+                12,
+                &inputs,
+                RefMarkings {
+                    curr: &[12],
+                    col: &[8]
+                }
+            ),
+            (mv, true)
         );
     }
 

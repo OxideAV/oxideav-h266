@@ -11,9 +11,6 @@
 
 use std::path::PathBuf;
 
-#[path = "common/jvet.rs"]
-mod jvet;
-
 fn corpus_dir() -> Option<PathBuf> {
     if let Ok(d) = std::env::var("H266_CONFORMANCE_DIR") {
         let p = PathBuf::from(d);
@@ -265,6 +262,7 @@ mod md5;
 /// One `.opl` row.
 #[derive(Debug)]
 struct OplRow {
+    layer: u8,
     poc: i32,
     hashes: Vec<String>,
 }
@@ -276,6 +274,7 @@ fn parse_opl(path: &std::path::Path) -> Vec<OplRow> {
         .map(|l| {
             let cols: Vec<&str> = l.split(',').map(str::trim).collect();
             OplRow {
+                layer: cols[0].parse().unwrap(),
                 poc: cols[1].parse().unwrap(),
                 hashes: cols[4..].iter().map(|s| s.to_lowercase()).collect(),
             }
@@ -330,17 +329,22 @@ enum Verdict {
 }
 
 fn triage_stream(dir: &std::path::Path, name: &str) -> Verdict {
+    check_output_set(dir, name, name, None)
+}
+
+fn check_output_set(dir: &std::path::Path, name: &str, list: &str, ols: Option<usize>) -> Verdict {
     use oxideav_h266::stream::StreamDecoder;
     let bs = std::fs::read(dir.join(format!("{name}.bit"))).unwrap();
-    let opl = parse_opl(&dir.join(format!("{name}.opl")));
+    let opl = parse_opl(&dir.join(format!("{list}.opl")));
 
-    let outputs: std::sync::Mutex<Vec<(u32, i32, Vec<String>)>> = std::sync::Mutex::new(Vec::new());
+    let mut outs = Vec::new();
     let decode = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut dec = StreamDecoder::new();
+        dec.set_output_layer_set(ols);
         dec.decode_annex_b(&bs, &mut |pic| {
             if pic.output_flag {
                 let hashes = picture_hashes(&pic);
-                outputs.lock().unwrap().push((pic.cvs_idx, pic.poc, hashes));
+                outs.push((pic.cvs_idx, pic.poc, pic.layer_id, hashes));
             }
         })
     }));
@@ -365,8 +369,7 @@ fn triage_stream(dir: &std::path::Path, name: &str) -> Verdict {
     // Output order: ascending POC within each CVS, CVSs in decode
     // order (each conformance stream decodes a CVS completely before
     // the next begins).
-    let mut outs = outputs.into_inner().unwrap();
-    outs.sort_by_key(|(cvs, poc, _)| (*cvs, *poc));
+    outs.sort_by_key(|(cvs, poc, layer, _)| (*cvs, *poc, *layer));
 
     if outs.len() != opl.len() {
         return Verdict::Fail(format!(
@@ -377,7 +380,10 @@ fn triage_stream(dir: &std::path::Path, name: &str) -> Verdict {
     }
     let mut bad_rows = 0usize;
     let mut first_bad: Option<String> = None;
-    for ((_, poc, hashes), row) in outs.iter().zip(&opl) {
+    for ((_, poc, layer, hashes), row) in outs.iter().zip(&opl) {
+        if *layer != row.layer {
+            return Verdict::Fail(format!("POC {poc} layer {layer}, expected {}", row.layer));
+        }
         let row_ok = *poc == row.poc && hashes == &row.hashes;
         if !row_ok {
             bad_rows += 1;
@@ -473,12 +479,6 @@ fn corpus_decode_triage() {
             Verdict::Unsupported(_) => 'U',
             Verdict::Error(_) => 'E',
         };
-        if let Some(feature) = jvet::unsupported_feature(name) {
-            if !matches!(v, Verdict::Unsupported(msg) if msg.contains(feature)) {
-                drift.push(format!("{name}: expected unsupported {feature}, got {v:?}"));
-            }
-            continue;
-        }
         match expected.get(name.as_str()) {
             Some(&e) if e == tag => {}
             Some(&e) => drift.push(format!("{name}: expected {e}, got {tag} ({v:?})")),
@@ -492,13 +492,75 @@ fn corpus_decode_triage() {
     );
 }
 
+/// Newer multilayer revisions and separately signalled output sets
+/// are staged next to the main conformance directory.
+#[test]
+fn additional_multilayer_output_lists() {
+    let Some(root) = corpus_dir() else { return };
+    let Some(parent) = root.parent() else { return };
+    let mut failures = Vec::new();
+    let mut verify = |dir: &std::path::Path, name: &str, list: &str, ols: Option<usize>| {
+        let verdict = check_output_set(dir, name, list, ols);
+        println!("{list}: {verdict:?}");
+        if !matches!(verdict, Verdict::Pass) {
+            failures.push(format!("{list}: {verdict:?}"));
+        }
+    };
+    let revised = parent.join("streams-under-test");
+    if revised.is_dir() {
+        for name in [
+            "ILRPL_A_Huawei_3",
+            "OLS_A_Tencent_6",
+            "OLS_B_Tencent_6",
+            "OLS_C_Tencent_6",
+            "OPI_B_Nokia_4",
+            "SPATSCAL444_A_Qualcomm_3",
+            "SPATSCAL_A_Qualcomm_4",
+            "VPS_A_INTEL_4",
+            "VPS_B_ERICSSON_2",
+            "VPS_C_ERICSSON_3",
+        ] {
+            verify(&revised, name, name, None);
+        }
+    }
+    let multi = parent.join("streams-multilayer");
+    if multi.is_dir() {
+        for name in [
+            "OLSMultiProfile_A_NHK_2",
+            "PPSScalWin_A_NHK_2",
+            "PPSScalWin_B_NHK_2",
+            "PPSScalWin_C_NHK_2",
+        ] {
+            verify(&multi, name, name, None);
+        }
+        for (name, suffix, idx) in [
+            ("ILRPL_B_InterDigital_1", "_ols0", 0),
+            ("ILRPL_B_InterDigital_1", "_ols1", 1),
+            ("OLSMultiProfile_B_NHK_2", "0", 0),
+            ("OLSMultiProfile_B_NHK_2", "1", 1),
+            ("OLSMultiProfile_C_NHK_2", "1", 1),
+            ("OLSMultiProfile_C_NHK_2", "2", 2),
+        ] {
+            verify(&multi, name, &format!("{name}{suffix}"), Some(idx));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// Tracked triage baseline — one row per stream, updated alongside
 /// every family fix so both regressions AND unrecorded improvements
 /// fail the harness. Classes: P = pass (byte-exact vs .opl),
 /// F = fail (decodes, diverges), U = unsupported tool, E = error.
 const EXPECTED_VERDICTS: &[(&str, char)] = &[
-    // Additional JVET streams. Known unsupported tools are checked
-    // separately against their specific diagnostics in common/jvet.rs.
+    ("ILRPL_A_2", 'P'),
+    ("OLS_B_5", 'P'),
+    ("OLS_C_5", 'P'),
+    ("OPI_B_3", 'P'),
+    ("VPS_C_2", 'P'),
+    ("SPATSCAL444_A_2", 'P'),
+    ("SPATSCAL_A_3", 'P'),
+    ("VPS_A_3", 'P'),
+    ("VPS_B_1", 'P'),
     ("ACTPIC_A_3", 'P'),
     ("ACTPIC_B_3", 'P'),
     ("ACTPIC_C_3", 'P'),

@@ -1277,7 +1277,7 @@ pub fn subpic_ctb_map(
 }
 
 /// `dpb_parameters( MaxSubLayersMinus1, subLayerInfoFlag )` — §7.3.4.
-fn parse_dpb_parameters(
+pub(crate) fn parse_dpb_parameters(
     br: &mut BitReader<'_>,
     max_sublayers_minus1: u8,
     sublayer_info_flag: bool,

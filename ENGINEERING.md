@@ -252,8 +252,8 @@ parse is dropped. Every other `payloadType` is reported as
 **The picture hash as a conformance oracle** — independent of the
 `.opl` sidecars, the expected values travel inside the bitstreams:
 `tests/r487_picture_hash.rs` decodes the staged JVET conformance
-streams with the check on. Of the 77 supported streams, 76 carry MD5
-hashes on every picture. All 2,453 match. The 17 pictures in `OPI_A_1`
+streams with the check on. Of the 86 primary streams, 85 carry MD5
+hashes on every picture. All 2,746 match. The 17 pictures in `OPI_A_1`
 are checked against the external output list. The encoder's own hash
 messages (all three methods, every chroma format, 8 and 10 bits, padded
 geometries) verify the same way, and a black-box decoder decodes the
@@ -1096,9 +1096,16 @@ decode end-to-end.
 
 ## Decoder conformance
 
-The expanded corpus has 86 streams. The direct and registry decoders
-reproduce 77 streams byte for byte against the output lists. Nine require
-inter-layer references. Each test checks for that specific diagnostic.
+Both decoder paths reproduce all 86 primary streams byte for byte against
+the output lists. The direct decoder also verifies 20 output lists for
+17 additional multilayer streams, including three streams with two
+separate output layer set selections each.
+
+Inter-layer references use a direct-reference index from the VPS and the
+current POC. They use long-term motion prediction, so a zero temporal
+distance is valid. Deblocking distinguishes pictures in different layers
+even when their POCs match. A multilayer output set gets its buffering
+limits from the VPS. The registry emits equal-POC pictures in layer order.
 
 The four RPR sequences exercise 20 pictures with resolution changes.
 Reference sampling uses the current and reference scaling windows, separate

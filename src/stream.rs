@@ -59,8 +59,10 @@ pub struct DecodedPicture {
     pub cvs_idx: u32,
     /// `PicOrderCntVal` (§8.3.1).
     pub poc: i32,
-    /// `ph_pic_output_flag` — `false` pictures are decoded for
-    /// reference only and never presented.
+    /// NAL layer ID. Different layers in one access unit share a POC.
+    pub layer_id: u8,
+    /// Whether this picture is selected for presentation by the picture
+    /// header and the target output layer set.
     pub output_flag: bool,
     /// Full (uncropped) reconstruction. Chroma planes are meaningful
     /// only for `chroma_format_idc != 0`, at the format's
@@ -163,6 +165,9 @@ struct LayerState {
 /// CTU walker).
 #[derive(Default)]
 pub struct StreamDecoder {
+    vps_layers: HashMap<u8, crate::vps::LayerSets>,
+    opi_ols: Option<usize>,
+    selected_ols: Option<usize>,
     spss: HashMap<u8, SeqParameterSet>,
     ppss: HashMap<u8, PicParameterSet>,
     /// §6.5.1 picture layout (tile grid, CTB lists of the slices,
@@ -230,8 +235,7 @@ struct ClvsSeiState {
 pub struct OutputInfo {
     /// `dpb_max_num_reorder_pics[ Htid ]` — the maximum number of
     /// pictures that may precede any picture in decoding order and
-    /// follow it in output order (0 when the SPS carries no
-    /// `dpb_parameters()` — single-layer streams always do).
+    /// follow it in output order. Multilayer sets use the VPS bounds.
     pub max_num_reorder_pics: u32,
     /// `dpb_max_latency_increase_plus1[ Htid ]` (0 = no latency
     /// limit); `MaxLatencyPictures = max_num_reorder_pics +
@@ -384,6 +388,13 @@ impl StreamDecoder {
         ids.first().and_then(|id| self.spss.get(id))
     }
 
+    /// Override the output layer set index before decoding. Passing `None`
+    /// restores OPI signalling or the default derived from the VPS.
+    /// Reference layers still reach the sink with `output_flag` cleared.
+    pub fn set_output_layer_set(&mut self, index: Option<usize>) {
+        self.selected_ols = index;
+    }
+
     /// r477 — mark the end of the current coded video sequence: the
     /// next IRAP / GDR picture starts a new CLVS (what an EOS / EOB
     /// NAL unit does in-band). The in-flight picture is finished first
@@ -406,6 +417,7 @@ impl StreamDecoder {
         self.pending_ph = None;
         self.cur = None;
         self.pending_sei.clear();
+        self.opi_ols = None;
         self.layers.clear();
     }
 
@@ -459,13 +471,26 @@ impl StreamDecoder {
         let payload = &raw[2..];
         let t = header.nal_unit_type;
         match t {
-            NalUnitType::SpsNut | NalUnitType::PpsNut | NalUnitType::PrefixApsNut => {
+            NalUnitType::OpiNut
+            | NalUnitType::VpsNut
+            | NalUnitType::SpsNut
+            | NalUnitType::PpsNut
+            | NalUnitType::PrefixApsNut => {
                 // A prefix non-VCL NAL opens a new access unit —
                 // finish the picture in flight before the pools
                 // change under it.
                 self.finish_picture(sink)?;
                 let rbsp = extract_rbsp(payload);
                 match t {
+                    NalUnitType::VpsNut => {
+                        let (vps, sets) = crate::vps::parse_vps_with_layers(&rbsp)?;
+                        self.vps_layers.insert(vps.vps_video_parameter_set_id, sets);
+                    }
+                    NalUnitType::OpiNut => {
+                        if let Some(idx) = crate::opi::parse_opi(&rbsp)?.opi_ols_idx {
+                            self.opi_ols = Some(idx as usize);
+                        }
+                    }
                     NalUnitType::SpsNut => {
                         let sps = parse_sps(&rbsp)?;
                         self.check_area(
@@ -741,6 +766,7 @@ impl StreamDecoder {
         active: usize,
         max_poc_lsb: i32,
         layer: u8,
+        direct_refs: &[u8],
     ) -> Result<Vec<ReferencePicture>> {
         let mut out = Vec::new();
         for entry in built.iter().take(active) {
@@ -762,9 +788,15 @@ impl StreamDecoder {
                     }
                 }
                 RefPicKind::InterLayer => {
-                    return Err(Error::unsupported(
-                        "h266 stream: inter-layer reference pictures (multilayer) not supported",
-                    ));
+                    let ref_layer = *direct_refs.get(entry.ilrp_idx as usize).ok_or_else(|| {
+                        Error::invalid(format!(
+                            "h266 stream: layer {layer} has no direct reference at index {}",
+                            entry.ilrp_idx
+                        ))
+                    })?;
+                    self.dpb
+                        .iter()
+                        .find(|d| d.layer == ref_layer && d.poc == entry.poc)
                 }
             };
             let found = found.ok_or_else(|| {
@@ -892,11 +924,35 @@ impl StreamDecoder {
                 _ => {}
             }
         }
-        let output_info = OutputInfo {
+        let mut output_info = OutputInfo {
             mastering_display: layer.sei.mastering_display,
             content_light_level: layer.sei.content_light_level,
             preferred_transfer_characteristics: layer.sei.preferred_transfer_characteristics,
             ..OutputInfo::from_sps(&sps)
+        };
+        let sets = self.vps_layers.get(&sps.sps_video_parameter_set_id);
+        let direct_refs = sets
+            .and_then(|v| v.direct_refs(pic.layer))
+            .unwrap_or_default();
+        let output_layer = if let Some(v) = sets {
+            let idx = self
+                .selected_ols
+                .or(self.opi_ols)
+                .unwrap_or(v.default_ols());
+            if let Some(limits) = v.buffering(idx) {
+                output_info.max_dec_pic_buffering =
+                    limits.max_dec_pic_buffering_minus1.saturating_add(1);
+                output_info.max_num_reorder_pics = limits.max_num_reorder_pics;
+                output_info.max_latency_increase_plus1 = limits.max_latency_increase_plus1;
+            }
+            v.output_sets()
+                .get(idx)
+                .ok_or_else(|| {
+                    Error::invalid("h266 stream: OPI output layer set index out of range")
+                })?
+                .contains(&pic.layer)
+        } else {
+            true
         };
         self.last_output_info = Some(output_info);
 
@@ -1232,6 +1288,9 @@ impl StreamDecoder {
             let built = build_lists(sh)?;
             for l in &built {
                 for e in l {
+                    if e.kind == RefPicKind::InterLayer {
+                        continue;
+                    }
                     let key = (e.poc, e.is_poc_lsb_only);
                     if !union_refs.contains(&key) {
                         union_refs.push(key);
@@ -1257,12 +1316,14 @@ impl StreamDecoder {
                     sh.num_ref_idx_active[0] as usize,
                     max_poc_lsb,
                     pic.layer,
+                    direct_refs,
                 )?;
                 let l1 = self.resolve_list(
                     &built[1],
                     sh.num_ref_idx_active[1] as usize,
                     max_poc_lsb,
                     pic.layer,
+                    direct_refs,
                 )?;
                 if crate::dbg_env::var_os("H266_DBG_RPL").is_some() {
                     eprintln!(
@@ -1280,7 +1341,7 @@ impl StreamDecoder {
                 // with this picture's motion, independent of future DPB marking.
                 for (entries, refs) in built.iter().zip([&l0, &l1]) {
                     for (entry, reference) in entries.iter().zip(refs) {
-                        if entry.kind == RefPicKind::LongTerm {
+                        if entry.kind != RefPicKind::ShortTerm {
                             walker.mark_long_term(reference.poc);
                         }
                     }
@@ -1398,18 +1459,16 @@ impl StreamDecoder {
         // §8.3.3-style retention: keep only pictures the just-decoded
         // picture's RPL union still names (the spec marks everything
         // else "unused for reference" when the lists are built).
-        if !union_refs.is_empty() {
-            self.dpb.retain(|d| {
-                d.layer != pic.layer
-                    || union_refs.iter().any(|&(p, lsb_only)| {
-                        if lsb_only {
-                            d.poc & (max_poc_lsb - 1) == p & (max_poc_lsb - 1)
-                        } else {
-                            d.poc == p
-                        }
-                    })
-            });
-        }
+        self.dpb.retain(|d| {
+            d.layer != pic.layer
+                || union_refs.iter().any(|&(p, lsb_only)| {
+                    if lsb_only {
+                        d.poc & (max_poc_lsb - 1) == p & (max_poc_lsb - 1)
+                    } else {
+                        d.poc == p
+                    }
+                })
+        });
 
         // Store the current picture for future reference.
         self.dpb.push(DpbEntry {
@@ -1477,7 +1536,8 @@ impl StreamDecoder {
         sink(DecodedPicture {
             cvs_idx: self.cvs_idx.saturating_sub(1),
             poc,
-            output_flag: ph.ph_pic_output_flag,
+            layer_id: pic.layer,
+            output_flag: ph.ph_pic_output_flag && output_layer,
             frame: out,
             crop: (left, top, crop_w, crop_h),
             chroma_format_idc: sps.sps_chroma_format_idc,

@@ -898,6 +898,24 @@ mod tests {
     }
 
     #[test]
+    fn temporal_amvp_inter_layer_keeps_zero_distance_motion() {
+        let mv = MotionVector::from_int_pel(1, 2);
+        let mut col = col_pic_uniform(32, 32, 8, mv);
+        let inputs = amvp_temporal_inputs(0, 0, 16, 16, 12, 12, 8);
+        std::sync::Arc::make_mut(col.motion_field.as_mut().unwrap())
+            .long_term_pocs
+            .push(8);
+        assert_eq!(
+            temporal_amvp_for_ref(&inputs, &col, AmvrShift(0), true),
+            Some(mv)
+        );
+        assert_eq!(
+            temporal_amvp_for_ref(&inputs, &col, AmvrShift(0), false),
+            None
+        );
+    }
+
+    #[test]
     fn temporal_amvp_disabled_when_ph_flag_off() {
         // §8.5.2.11 first bullet: ph_temporal_mvp_enabled_flag == 0 →
         // availableFlagLXCol == 0 regardless of a valid ColPic.
