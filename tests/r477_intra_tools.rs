@@ -235,6 +235,7 @@ fn black_box_decoder_agrees_on_mip_streams() {
             let yuv = dir.join(format!("{cf}_{bd}.yuv"));
             std::fs::write(&bit, &bs).unwrap();
             let st = std::process::Command::new("ffmpeg")
+                .args(["-cpuflags", "0"])
                 .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
                 .arg(&bit)
                 .args(["-f", "rawvideo", "-pix_fmt", pix_fmt])
@@ -430,6 +431,7 @@ fn black_box_matches(
     let yuv = dir.join(format!("{}.yuv", label.replace(' ', "_")));
     std::fs::write(&bit, bs).unwrap();
     let st = std::process::Command::new("ffmpeg")
+        .args(["-cpuflags", "0"])
         .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
         .arg(&bit)
         .args(["-f", "rawvideo", "-pix_fmt", pix_fmt])

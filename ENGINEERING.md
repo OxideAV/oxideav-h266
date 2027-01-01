@@ -1596,3 +1596,12 @@ CABAC emit of the inter syntax elements through the residual coefficient
 chain. AMVR, `hpelIfIdx` filter selection, chroma sub-pel MC, multi-ref
 DPB, and full Annex-B NAL integration with the IDR pipeline are still
 being added.
+
+## Reproducing the external decoder comparisons
+
+The encoder tests use `ffmpeg -cpuflags 0` for a consistent scalar reference.
+On the test host, FFmpeg 8.1.2 decoded the same 7×5 input to different samples
+with its default CPU dispatch and its scalar path. The latter agreed with the
+encoder reconstruction. All comparisons still require byte equality, including
+the 8-bit and 10-bit inter tests. This option only affects the external test
+process.

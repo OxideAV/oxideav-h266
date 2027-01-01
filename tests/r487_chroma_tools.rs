@@ -346,6 +346,7 @@ fn black_box_decoder_agrees_on_the_chroma_decision() {
                 let yuv = dir.join(format!("{cf}_{bd}_{w}.yuv"));
                 std::fs::write(&bit, &coded.bytes).unwrap();
                 let st = std::process::Command::new("ffmpeg")
+                    .args(["-cpuflags", "0"])
                     .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
                     .arg(&bit)
                     .args(["-f", "rawvideo", "-pix_fmt", pix_fmt])

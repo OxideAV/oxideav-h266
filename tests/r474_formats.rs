@@ -246,6 +246,7 @@ fn ffmpeg_black_box_agrees_on_every_format_and_depth() {
                 let yuv = dir.join(format!("{fmt}_{bd}_{lossless}.yuv"));
                 std::fs::write(&bit, &bs).unwrap();
                 let st = std::process::Command::new("ffmpeg")
+                    .args(["-cpuflags", "0"])
                     .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
                     .arg(&bit)
                     .args(["-f", "rawvideo", "-pix_fmt", pix_fmt])

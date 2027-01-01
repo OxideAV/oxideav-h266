@@ -722,6 +722,7 @@ fn black_box_decoder_reads_the_vui_and_accepts_the_hash_sei() {
         }
 
         let out = std::process::Command::new("ffmpeg")
+            .args(["-cpuflags", "0"])
             .args(["-hide_banner", "-loglevel", "warning", "-y", "-i"])
             .arg(&bit)
             .args(["-f", "rawvideo", "-pix_fmt", "yuv420p10le"])

@@ -538,6 +538,7 @@ fn black_box_decoder_agrees_on_inter_streams() {
         let yuv = dir.join(format!("{w}_{h}_{cf}_{bd}.yuv"));
         std::fs::write(&bit, &coded.stream).unwrap();
         let st = std::process::Command::new("ffmpeg")
+            .args(["-cpuflags", "0"])
             .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
             .arg(&bit)
             .args([

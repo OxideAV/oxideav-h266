@@ -197,6 +197,7 @@ fn ffmpeg_black_box_agrees_on_awkward_sizes() {
         let yuv = dir.join(format!("{w}x{h}.yuv"));
         std::fs::write(&bit, &bs).unwrap();
         let st = std::process::Command::new("ffmpeg")
+            .args(["-cpuflags", "0"])
             .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
             .arg(&bit)
             .args(["-f", "rawvideo", "-pix_fmt", "yuv420p"])
