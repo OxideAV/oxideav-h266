@@ -1065,7 +1065,7 @@ pub fn predict_luma_subblock_affine_high_precision(
 
     let bd = src.bit_depth;
     let shift1 = std::cmp::min(4, bd as i32 - 8).max(0);
-    let lift = 14 - bd as i32;
+    let lift = (14 - bd as i32).max(2);
     let (sw, sh) = (sb_w as usize, sb_h as usize);
 
     // r447 — §8.5.6.3.2: the PROF / BDOF border samples

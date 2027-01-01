@@ -17,6 +17,9 @@ use oxideav_h266::decoder::split_access_units;
 #[path = "common/md5.rs"]
 mod md5;
 
+#[path = "common/jvet.rs"]
+mod jvet;
+
 fn corpus_dir() -> Option<PathBuf> {
     if let Ok(d) = std::env::var("H266_CONFORMANCE_DIR") {
         let p = PathBuf::from(d);
@@ -61,10 +64,14 @@ type OutputFrame = (Option<i64>, Option<PixelFormat>, Vec<String>);
 
 /// Registry decoder over the given packets; returns every output
 /// frame in output order.
-fn decode_packets(packets: Vec<Vec<u8>>) -> Result<Vec<OutputFrame>, Error> {
+fn decode_packets(packets: Vec<Vec<u8>>, ols: Option<usize>) -> Result<Vec<OutputFrame>, Error> {
     let mut ctx = oxideav_core::RuntimeContext::new();
     oxideav_h266::register(&mut ctx);
-    let params = CodecParameters::video(CodecId::new("h266"));
+    let mut params = CodecParameters::video(CodecId::new("h266"));
+    params.options.insert("verify_picture_hash", "1");
+    if let Some(index) = ols {
+        params.options.insert("output_layer_set", index.to_string());
+    }
     let mut dec = ctx.codecs.first_decoder(&params)?;
     let mut out = Vec::new();
     let drain = |dec: &mut Box<dyn oxideav_core::Decoder>, out: &mut Vec<_>| loop {
@@ -103,8 +110,17 @@ fn decode_packets(packets: Vec<Vec<u8>>) -> Result<Vec<OutputFrame>, Error> {
 }
 
 fn check_stream(dir: &Path, name: &str, whole: bool) -> Result<(), String> {
+    check_output_set(dir, name, name, None, whole)
+}
+fn check_output_set(
+    dir: &Path,
+    name: &str,
+    list: &str,
+    ols: Option<usize>,
+    whole: bool,
+) -> Result<(), String> {
     let bs = std::fs::read(dir.join(format!("{name}.bit"))).unwrap();
-    let opl = parse_opl(&dir.join(format!("{name}.opl")));
+    let opl = parse_opl(&dir.join(format!("{list}.opl")));
     let packets: Vec<Vec<u8>> = if whole {
         vec![bs.clone()]
     } else {
@@ -114,7 +130,7 @@ fn check_stream(dir: &Path, name: &str, whole: bool) -> Result<(), String> {
             .collect()
     };
     let n_packets = packets.len();
-    let result = decode_packets(packets);
+    let result = decode_packets(packets, ols);
     let frames = result.map_err(|e| format!("decode error: {e}"))?;
     if frames.len() != opl.len() {
         return Err(format!(
@@ -162,6 +178,21 @@ fn check_stream(dir: &Path, name: &str, whole: bool) -> Result<(), String> {
         last_pts = *pts;
     }
     Ok(())
+}
+
+#[test]
+fn additional_output_lists() {
+    let Some(root) = corpus_dir() else { return };
+    let Some(parent) = root.parent() else { return };
+    let mut failures = Vec::new();
+    jvet::additional(parent, &mut |dir, name, list, ols| {
+        if let Err(e) = check_output_set(dir, name, list, ols, false) {
+            failures.push(format!("{list}: {e}"));
+        } else {
+            println!("{list}: registry PASS");
+        }
+    });
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// Every corpus stream, one packet per access unit.

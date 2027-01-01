@@ -19,8 +19,8 @@
 //! DC only uses the first nTbW / nTbH entries of each side. Planar
 //! reads the full extended arrays.
 //!
-//! All sample values are stored as `i16` (they fit in `[0, 1<<BitDepth)`
-//! for BitDepth ≤ 15 which covers all VVC profiles).
+//! The original `i16` interfaces carry the bit patterns of unsigned
+//! samples. Widen through `u16` to preserve the high bit of 16-bit video.
 
 use oxideav_core::{Error, Result};
 
@@ -55,14 +55,14 @@ pub fn predict_planar(n_tb_w: usize, n_tb_h: usize, refs: &IntraRefs<'_>) -> Res
     let log2_w = n_tb_w.trailing_zeros();
     let log2_h = n_tb_h.trailing_zeros();
     let mut pred = vec![0i16; n_tb_w * n_tb_h];
-    let p_tr = refs.above[n_tb_w] as i32; // p[nTbW][-1]
-    let p_bl = refs.left[n_tb_h] as i32; // p[-1][nTbH]
+    let p_tr = refs.above[n_tb_w].cast_unsigned() as i32; // p[nTbW][-1]
+    let p_bl = refs.left[n_tb_h].cast_unsigned() as i32; // p[-1][nTbH]
     let round = (n_tb_w * n_tb_h) as i32;
     let shift = log2_w + log2_h + 1;
     for y in 0..n_tb_h {
         for x in 0..n_tb_w {
-            let p_a = refs.above[x] as i32; // p[x][-1]
-            let p_l = refs.left[y] as i32; // p[-1][y]
+            let p_a = refs.above[x].cast_unsigned() as i32; // p[x][-1]
+            let p_l = refs.left[y].cast_unsigned() as i32; // p[-1][y]
             // eq. 330 / 331
             let pred_v = ((n_tb_h as i32 - 1 - y as i32) * p_a + (y as i32 + 1) * p_bl) << log2_w;
             let pred_h = ((n_tb_w as i32 - 1 - x as i32) * p_l + (x as i32 + 1) * p_tr) << log2_h;
@@ -89,8 +89,14 @@ pub fn predict_dc(n_tb_w: usize, n_tb_h: usize, refs: &IntraRefs<'_>) -> Result<
     }
     let log2_w = n_tb_w.trailing_zeros();
     let log2_h = n_tb_h.trailing_zeros();
-    let sum_w: i32 = refs.above[..n_tb_w].iter().map(|&v| v as i32).sum();
-    let sum_h: i32 = refs.left[..n_tb_h].iter().map(|&v| v as i32).sum();
+    let sum_w: i32 = refs.above[..n_tb_w]
+        .iter()
+        .map(|&v| v.cast_unsigned() as i32)
+        .sum();
+    let sum_h: i32 = refs.left[..n_tb_h]
+        .iter()
+        .map(|&v| v.cast_unsigned() as i32)
+        .sum();
     let dc_val = if n_tb_w == n_tb_h {
         // eq. 333
         (sum_w + sum_h + n_tb_w as i32) >> (log2_w + 1)
@@ -578,14 +584,19 @@ impl RefSamples {
         let ref_w = self.ref_w;
         let mut out = self.clone();
         // Eq. 325 — corner.
-        out.left[0] =
-            ((self.left[1] as i32 + 2 * self.left[0] as i32 + self.top[0] as i32 + 2) >> 2) as i16;
+        out.left[0] = ((self.left[1].cast_unsigned() as i32
+            + 2 * self.left[0].cast_unsigned() as i32
+            + self.top[0].cast_unsigned() as i32
+            + 2)
+            >> 2) as i16;
         // Eq. 326 — left column y = 0..refH-2 (left[i], i = y+1).
         for y in 0..ref_h.saturating_sub(1) {
             let i = y + 1;
-            out.left[i] =
-                ((self.left[i + 1] as i32 + 2 * self.left[i] as i32 + self.left[i - 1] as i32 + 2)
-                    >> 2) as i16;
+            out.left[i] = ((self.left[i + 1].cast_unsigned() as i32
+                + 2 * self.left[i].cast_unsigned() as i32
+                + self.left[i - 1].cast_unsigned() as i32
+                + 2)
+                >> 2) as i16;
         }
         // Eq. 327 — bottom-most left sample copied.
         out.left[ref_h] = self.left[ref_h];
@@ -597,8 +608,11 @@ impl RefSamples {
             } else {
                 self.top[x - 1]
             };
-            out.top[x] =
-                ((pm1 as i32 + 2 * self.top[x] as i32 + self.top[x + 1] as i32 + 2) >> 2) as i16;
+            out.top[x] = ((pm1.cast_unsigned() as i32
+                + 2 * self.top[x].cast_unsigned() as i32
+                + self.top[x + 1].cast_unsigned() as i32
+                + 2)
+                >> 2) as i16;
         }
         // Eq. 329 — right-most top sample copied.
         out.top[ref_w - 1] = self.top[ref_w - 1];
@@ -729,13 +743,13 @@ pub fn predict_angular_spec(
                 };
                 let mut acc = 32i32;
                 for (i, &c) in ft.iter().enumerate() {
-                    acc += c * get(main as i32 + i_idx + i as i32)? as i32;
+                    acc += c * get(main as i32 + i_idx + i as i32)?.cast_unsigned() as i32;
                 }
                 (acc >> 6).clamp(0, max_pix) as i16
             } else if i_fact != 0 {
                 // Eqs. 346 / 356 — 2-tap chroma interpolation.
-                let a = get(main as i32 + i_idx + 1)? as i32;
-                let b = get(main as i32 + i_idx + 2)? as i32;
+                let a = get(main as i32 + i_idx + 1)?.cast_unsigned() as i32;
+                let b = get(main as i32 + i_idx + 2)?.cast_unsigned() as i32;
                 (((32 - i_fact as i32) * a + i_fact as i32 * b + 16) >> 5) as i16
             } else {
                 // Eqs. 347 / 357.
@@ -798,21 +812,21 @@ pub fn apply_pdpc(
 
     for y in 0..n_tb_h {
         for x in 0..n_tb_w {
-            let cur = pred[y * n_tb_w + x] as i32;
+            let cur = pred[y * n_tb_w + x].cast_unsigned() as i32;
             let (ref_l, ref_t, w_l, w_t): (i32, i32, i32, i32) = if mode == 0 || mode == 1 {
                 // Eqs. 406 – 409.
                 (
-                    refs.p(-1, y as i32)? as i32,
-                    refs.p(x as i32, -1)? as i32,
+                    refs.p(-1, y as i32)?.cast_unsigned() as i32,
+                    refs.p(x as i32, -1)?.cast_unsigned() as i32,
                     pdpc_weight(x as i32, n_scale),
                     pdpc_weight(y as i32, n_scale),
                 )
             } else if mode == 18 || mode == 50 {
                 // Eqs. 410 – 413.
-                let corner = refs.p(-1, -1)? as i32;
+                let corner = refs.p(-1, -1)?.cast_unsigned() as i32;
                 (
-                    refs.p(-1, y as i32)? as i32 - corner + cur,
-                    refs.p(x as i32, -1)? as i32 - corner + cur,
+                    refs.p(-1, y as i32)?.cast_unsigned() as i32 - corner + cur,
+                    refs.p(x as i32, -1)?.cast_unsigned() as i32 - corner + cur,
                     if mode == 50 {
                         pdpc_weight(x as i32, n_scale)
                     } else {
@@ -830,7 +844,7 @@ pub fn apply_pdpc(
                 let dx_int = ((y as i32 + 1) * ia + 256) >> 9;
                 let dx = x as i32 + dx_int;
                 let ref_t = if (y as i32) < (3 << n_scale) && dx < refs.ref_w as i32 {
-                    refs.p(dx, -1)? as i32
+                    refs.p(dx, -1)?.cast_unsigned() as i32
                 } else {
                     0
                 };
@@ -841,7 +855,7 @@ pub fn apply_pdpc(
                 let dy_int = ((x as i32 + 1) * ia + 256) >> 9;
                 let dy = y as i32 + dy_int;
                 let ref_l = if (x as i32) < (3 << n_scale) && dy < refs.ref_h as i32 {
-                    refs.p(-1, dy)? as i32
+                    refs.p(-1, dy)?.cast_unsigned() as i32
                 } else {
                     0
                 };
@@ -977,6 +991,35 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_range_reference_samples_remain_unsigned() {
+        let refs = IntraRefs {
+            above: &[-1; 5],
+            left: &[1; 5],
+            top_left: 0,
+        };
+        let dc = predict_dc(4, 4, &refs).unwrap();
+        assert_eq!(dc, vec![i16::MIN; 16]);
+        let mut samples = [0; 16];
+        let mut residual = [0; 16];
+        residual[0] = -1;
+        residual[1] = 32767;
+        crate::reconstruct::reconstruct_tb_into_u16(
+            &mut samples,
+            4,
+            4,
+            0,
+            0,
+            &dc,
+            &residual,
+            4,
+            4,
+            16,
+        )
+        .unwrap();
+        assert_eq!(samples[..3], [32767, 65535, 32768]);
+    }
 
     /// DC of a square block with constant neighbours = the constant.
     #[test]

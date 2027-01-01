@@ -112,7 +112,7 @@ pub fn downsample_boundary(ref_s: &[i16], boundary_size: usize) -> Vec<i32> {
         return Vec::new();
     }
     if boundary_size == n_tb_s {
-        return ref_s.iter().map(|&v| v as i32).collect();
+        return ref_s.iter().map(|&v| v.cast_unsigned() as i32).collect();
     }
     // Spec only ever asks us to downsample by a power-of-two factor — the
     // shift below assumes `bDwn` ∈ { 2, 4, 8, 16 }.
@@ -124,7 +124,7 @@ pub fn downsample_boundary(ref_s: &[i16], boundary_size: usize) -> Vec<i32> {
     for x in 0..boundary_size {
         let mut acc = 0i32;
         for i in 0..b_dwn {
-            acc += ref_s[x * b_dwn + i] as i32;
+            acc += ref_s[x * b_dwn + i].cast_unsigned() as i32;
         }
         out[x] = (acc + round) >> log2_b;
     }
@@ -175,10 +175,10 @@ pub fn upsample_prediction(
     }
     // Reference rows (refT at y = -1, refL at x = -1).
     for x in 0..n_tb_w {
-        pred[at_top(x)] = ref_t[x] as i32;
+        pred[at_top(x)] = ref_t[x].cast_unsigned() as i32;
     }
     for y in 0..n_tb_h {
-        pred[at_left(y)] = ref_l[y] as i32;
+        pred[at_left(y)] = ref_l[y].cast_unsigned() as i32;
     }
 
     // 1. Horizontal upsampling at each sparse row y_hor = (n+1)*upVer - 1

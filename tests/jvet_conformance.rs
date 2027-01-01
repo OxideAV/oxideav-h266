@@ -11,6 +11,9 @@
 
 use std::path::PathBuf;
 
+#[path = "common/jvet.rs"]
+mod jvet;
+
 fn corpus_dir() -> Option<PathBuf> {
     if let Ok(d) = std::env::var("H266_CONFORMANCE_DIR") {
         let p = PathBuf::from(d);
@@ -341,7 +344,19 @@ fn check_output_set(dir: &std::path::Path, name: &str, list: &str, ols: Option<u
     let decode = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut dec = StreamDecoder::new();
         dec.set_output_layer_set(ols);
+        dec.set_verify_picture_hash(true);
         dec.decode_annex_b(&bs, &mut |pic| {
+            if let Some(status) = &pic.hash_status {
+                assert!(
+                    matches!(
+                        status,
+                        oxideav_h266::picture_hash::PictureHashStatus::Match(_)
+                    ),
+                    "POC {} layer {}: {status:?}",
+                    pic.poc,
+                    pic.layer_id
+                );
+            }
             if pic.output_flag {
                 let hashes = picture_hashes(&pic);
                 outs.push((pic.cvs_idx, pic.poc, pic.layer_id, hashes));
@@ -492,10 +507,10 @@ fn corpus_decode_triage() {
     );
 }
 
-/// Newer multilayer revisions and separately signalled output sets
+/// High bit depths, newer multilayer revisions and explicit output sets
 /// are staged next to the main conformance directory.
 #[test]
-fn additional_multilayer_output_lists() {
+fn additional_output_lists() {
     let Some(root) = corpus_dir() else { return };
     let Some(parent) = root.parent() else { return };
     let mut failures = Vec::new();
@@ -506,44 +521,7 @@ fn additional_multilayer_output_lists() {
             failures.push(format!("{list}: {verdict:?}"));
         }
     };
-    let revised = parent.join("streams-under-test");
-    if revised.is_dir() {
-        for name in [
-            "ILRPL_A_Huawei_3",
-            "OLS_A_Tencent_6",
-            "OLS_B_Tencent_6",
-            "OLS_C_Tencent_6",
-            "OPI_B_Nokia_4",
-            "SPATSCAL444_A_Qualcomm_3",
-            "SPATSCAL_A_Qualcomm_4",
-            "VPS_A_INTEL_4",
-            "VPS_B_ERICSSON_2",
-            "VPS_C_ERICSSON_3",
-        ] {
-            verify(&revised, name, name, None);
-        }
-    }
-    let multi = parent.join("streams-multilayer");
-    if multi.is_dir() {
-        for name in [
-            "OLSMultiProfile_A_NHK_2",
-            "PPSScalWin_A_NHK_2",
-            "PPSScalWin_B_NHK_2",
-            "PPSScalWin_C_NHK_2",
-        ] {
-            verify(&multi, name, name, None);
-        }
-        for (name, suffix, idx) in [
-            ("ILRPL_B_InterDigital_1", "_ols0", 0),
-            ("ILRPL_B_InterDigital_1", "_ols1", 1),
-            ("OLSMultiProfile_B_NHK_2", "0", 0),
-            ("OLSMultiProfile_B_NHK_2", "1", 1),
-            ("OLSMultiProfile_C_NHK_2", "1", 1),
-            ("OLSMultiProfile_C_NHK_2", "2", 2),
-        ] {
-            verify(&multi, name, &format!("{name}{suffix}"), Some(idx));
-        }
-    }
+    jvet::additional(parent, &mut verify);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 

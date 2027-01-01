@@ -138,6 +138,9 @@ pub struct ArithDecoder<'a> {
     /// Sticky flag set by DecodeTerminate when the MPS path has been
     /// taken (end-of-slice / end-of-subset / end-of-tile).
     terminated: bool,
+    /// Per-substream residual coding state. Unlike the probability
+    /// tables, StatCoeff starts afresh at each WPP entry point.
+    pub(crate) rice: crate::residual::RiceState,
 }
 
 impl<'a> ArithDecoder<'a> {
@@ -154,6 +157,7 @@ impl<'a> ArithDecoder<'a> {
             ivl_curr_range: 510,
             ivl_offset: 0,
             terminated: false,
+            rice: Default::default(),
         };
         dec.ivl_offset = dec.read_bits(9)?;
         if dec.ivl_offset >= 510 {
@@ -176,6 +180,7 @@ impl<'a> ArithDecoder<'a> {
             ivl_curr_range: 510,
             ivl_offset: 0,
             terminated: false,
+            rice: Default::default(),
         };
         dec.ivl_offset = dec.read_bits(9)?;
         if dec.ivl_offset >= 510 {
@@ -210,6 +215,7 @@ impl<'a> ArithDecoder<'a> {
         }
         self.ivl_curr_range = 510;
         self.terminated = false;
+        self.rice.restart();
         self.ivl_offset = self.read_bits(9)?;
         if self.ivl_offset >= 510 {
             return Err(Error::invalid(format!(

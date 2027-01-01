@@ -879,14 +879,6 @@ pub fn sbt_tr_types(cu_sbt_horizontal_flag: bool, cu_sbt_pos_flag: bool) -> (TrT
     }
 }
 
-/// Spec-exact clamp helper — CoeffMin / CoeffMax per §7.4.11.9
-/// (Log2TransformRange = 15 with default config, giving
-/// `[-(1<<15), (1<<15)-1]`).
-#[inline]
-fn clip_coeff(v: i32) -> i32 {
-    v.clamp(COEFF_MIN, COEFF_MAX)
-}
-
 /// `CoeffMin` per §7.4.11.9 at `Log2TransformRange = 15`.
 pub const COEFF_MIN: i32 = -(1 << 15);
 /// `CoeffMax` per §7.4.11.9 at `Log2TransformRange = 15`.
@@ -978,11 +970,12 @@ pub fn inverse_transform_2d(
     // Step 2 — mid-shift of 7 applied to e[x][y] to get g[x][y] (nTbH &
     // nTbW both > 1). Clip to [CoeffMin, CoeffMax].
     let g = if n_tb_h > 1 && n_tb_w > 1 {
+        let bound = 1i32 << log2_transform_range;
         let mut g = vec![0i32; non_zero_w * n_tb_h];
         for y in 0..n_tb_h {
             for x in 0..non_zero_w {
                 let e_xy = e[y * n_tb_w + x];
-                g[y * non_zero_w + x] = clip_coeff((e_xy + 64) >> 7);
+                g[y * non_zero_w + x] = ((e_xy + 64) >> 7).clamp(-bound, bound - 1);
             }
         }
         g
@@ -1439,6 +1432,29 @@ mod tests {
         assert!(one_d_transform(TrType::DctII, 128, 1, &[1]).is_err());
     }
     use super::*;
+
+    #[test]
+    fn extended_precision_preserves_large_intermediate_coefficients() {
+        for dc in [131072, -131072] {
+            let out = inverse_transform_2d(
+                4,
+                4,
+                1,
+                1,
+                TrType::DctII,
+                TrType::DctII,
+                &{
+                    let mut levels = [0; 16];
+                    levels[0] = dc;
+                    levels
+                },
+                12,
+                18,
+            )
+            .unwrap();
+            assert_eq!(out, vec![dc / 64; 16]);
+        }
+    }
 
     /// §7.3.11.4 — a 128×128 CU tiles into four 64×64 TBs. For a square
     /// over-size CU `verSplitFirst == 0` (`w > h` is false), so the

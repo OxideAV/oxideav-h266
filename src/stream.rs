@@ -951,6 +951,10 @@ impl StreamDecoder {
                     Error::invalid("h266 stream: OPI output layer set index out of range")
                 })?
                 .contains(&pic.layer)
+        } else if self.selected_ols.unwrap_or(0) > 0 {
+            return Err(Error::invalid(
+                "h266 stream: no multilayer VPS for selected output layer set",
+            ));
         } else {
             true
         };

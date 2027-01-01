@@ -52,6 +52,9 @@ A streaming `oxideav_core::Decoder` over `stream::StreamDecoder`:
   CLVS-persistent SEI state (mastering display colour volume, content
   light level, preferred transfer characteristics — the last one also
   replaces the VUI transfer characteristics in the colour signal).
+* **Layer selection** — `output_layer_set=-1` follows the OPI or the
+  default output set derived from the VPS. A nonnegative index selects
+  an explicit set. Lower layers needed for prediction still decode.
 * **Picture hash** (r487) — option `verify_picture_hash=true` checks
   every picture against its decoded picture hash SEI message (MD5 /
   CRC / checksum per colour component); a mismatch fails the
@@ -1096,10 +1099,16 @@ decode end-to-end.
 
 ## Decoder conformance
 
-Both decoder paths reproduce all 86 primary streams byte for byte against
-the output lists. The direct decoder also verifies 20 output lists for
-17 additional multilayer streams, including three streams with two
-separate output layer set selections each.
+Both decoder paths reproduce 115 output lists from 112 bitstreams byte
+for byte. The primary set has 86 streams. Nine high-bit-depth streams
+cover 303 output pictures, and 17 additional multilayer streams include
+three with two separate output layer sets each.
+
+The range extension uses per-component Rice history, an adaptive Rice
+order and reversed last-coefficient coordinates. History starts afresh
+at each CABAC entry point. The inverse transform clips at the signalled
+precision. Prediction retains unsigned 16-bit samples and at least two
+fractional bits for motion compensation.
 
 Inter-layer references use a direct-reference index from the VPS and the
 current POC. They use long-term motion prediction, so a zero temporal

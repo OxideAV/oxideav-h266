@@ -372,7 +372,7 @@ pub fn reconstruct_tb_into_u16(
     let max = (1i32 << bit_depth) - 1;
     for row in 0..n_tb_h {
         for col in 0..n_tb_w {
-            let p = pred[row * n_tb_w + col] as i32;
+            let p = pred[row * n_tb_w + col].cast_unsigned() as i32;
             let r = residual[row * n_tb_w + col];
             let v = (p + r).clamp(0, max) as u16;
             dst[(y + row) * dst_stride + (x + col)] = v;

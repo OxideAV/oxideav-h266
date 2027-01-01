@@ -224,12 +224,12 @@ pub fn predict_cclm(inp: &CclmInputs<'_>) -> Result<Vec<i16>> {
     let mut p_sel_c: Vec<i32> = Vec::with_capacity(4);
     for &x in pick_pos_t.iter().take(cnt_t) {
         // pSelC[idx] = p[pickPosT[idx]][-1]
-        p_sel_c.push(inp.neigh_top_chroma[x] as i32);
+        p_sel_c.push(inp.neigh_top_chroma[x].cast_unsigned() as i32);
         p_sel_dsy.push(top_neighbour_dsy(inp, x_tb_y, y_tb_y, x, avail_l));
     }
     for &y in pick_pos_l.iter().take(cnt_l) {
         // pSelC[idx] = p[-1][pickPosL[idx - cntT]]
-        p_sel_c.push(inp.neigh_left_chroma[y] as i32);
+        p_sel_c.push(inp.neigh_left_chroma[y].cast_unsigned() as i32);
         p_sel_dsy.push(left_neighbour_dsy(inp, x_tb_y, y_tb_y, y, avail_t));
     }
 

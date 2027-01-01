@@ -237,7 +237,7 @@ pub fn build_extended_pred_bdof(
     let ext_h = n_cb_h as usize + 2;
     let pic_w = src.width as i32;
     let pic_h = src.height as i32;
-    let lift = 14 - src.bit_depth as i32;
+    let lift = (14 - src.bit_depth as i32).max(2);
     let x_int_base = dst_x as i32 + (mv.x >> 4) + ((mv.x & 15) >> 3);
     let y_int_base = dst_y as i32 + (mv.y >> 4) + ((mv.y & 15) >> 3);
     for y in 0..ext_h {

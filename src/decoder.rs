@@ -149,6 +149,8 @@ pub struct H266DecoderOptions {
     /// Check every picture against its decoded picture hash SEI
     /// message (default false).
     pub verify_picture_hash: bool,
+    /// External target OLS index. None selects the signalled or default set.
+    pub output_layer_set: Option<usize>,
 }
 
 impl H266DecoderOptions {
@@ -159,16 +161,35 @@ impl H266DecoderOptions {
 }
 
 impl CodecOptionsStruct for H266DecoderOptions {
-    const SCHEMA: &'static [OptionField] = &[OptionField {
-        name: "verify_picture_hash",
-        kind: OptionKind::Bool,
-        default: OptionValue::Bool(false),
-        help: "check each picture against its decoded picture hash SEI message; a mismatch is InvalidData",
-    }];
+    const SCHEMA: &'static [OptionField] = &[
+        OptionField {
+            name: "verify_picture_hash",
+            kind: OptionKind::Bool,
+            default: OptionValue::Bool(false),
+            help: "check each picture against its decoded picture hash SEI message; a mismatch is InvalidData",
+        },
+        OptionField {
+            name: "output_layer_set",
+            kind: OptionKind::I32,
+            default: OptionValue::I32(-1),
+            help: "target output layer set index, or -1 to follow the OPI or VPS default",
+        },
+    ];
 
     fn apply(&mut self, key: &str, value: &OptionValue) -> Result<()> {
         match key {
             "verify_picture_hash" => self.verify_picture_hash = value.as_bool()?,
+            "output_layer_set" => {
+                self.output_layer_set = match value.as_i32()? {
+                    -1 => None,
+                    idx @ 0..=256 => Some(idx as usize),
+                    _ => {
+                        return Err(Error::invalid(
+                            "h266: output_layer_set must be -1 or an index in 0..=256",
+                        ));
+                    }
+                }
+            }
             _ => unreachable!("guarded by SCHEMA"),
         }
         Ok(())
@@ -286,6 +307,7 @@ impl H266Decoder {
         dec.inner
             .set_max_pixels(Some(params.limits.max_pixels_per_frame.min(side_cap)));
         dec.inner.set_verify_picture_hash(opts.verify_picture_hash);
+        dec.inner.set_output_layer_set(opts.output_layer_set);
         if !params.extradata.is_empty() {
             let rec = VvcDecoderConfigurationRecord::parse(&params.extradata)?;
             dec.framing = Framing::LengthPrefixed(rec.length_size());
@@ -874,6 +896,23 @@ fn own_options<T: oxideav_core::CodecOptionsStruct>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_layer_set_option_checks_range_and_availability() {
+        let mut params = CodecParameters::video(CodecId::new("h266"));
+        for invalid in ["-2", "257", "bad"] {
+            params.options.insert("output_layer_set", invalid);
+            assert!(H266Decoder::new(&params).is_err());
+        }
+        let (bs, _) = encode(&source(64, 64, 1, 8), 1);
+        for option in ["-1", "0", "1"] {
+            params.options.insert("output_layer_set", option);
+            let mut decoder = H266Decoder::new(&params).unwrap();
+            let result = decoder.send_packet(&Packet::new(0, TimeBase::new(1, 25), bs.clone()));
+            assert_eq!(result.is_ok(), option != "1");
+        }
+    }
+
     use crate::reconstruct::PictureBuffer;
 
     fn source(w: usize, h: usize, cf: u32, bd: u32) -> PictureBuffer {

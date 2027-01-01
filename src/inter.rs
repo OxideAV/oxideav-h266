@@ -1586,7 +1586,10 @@ pub fn combine_ciip_samples(
     for y in 0..cb_h {
         for x in 0..cb_w {
             let i = y * cb_w + x;
-            let v = (w_i * intra_pred[i] as i32 + w_p * inter_pred[i] as i32 + 2) >> 2;
+            let v = (w_i * intra_pred[i].cast_unsigned() as i32
+                + w_p * inter_pred[i].cast_unsigned() as i32
+                + 2)
+                >> 2;
             out[i] = v.clamp(0, max) as i16;
         }
     }
@@ -2814,7 +2817,7 @@ pub fn predict_luma_block_high_precision_hpel(
     let w_us = w as usize;
     let h_us = h as usize;
     // r490 — eqs. 932 – 936 over one clamped reference rectangle
-    // (integer arm: `<< (14 − BitDepth)`; one-axis arms: `>> shift1`;
+    // (integer arm: `<< Max(2, 14 − BitDepth)`; one-axis arms: `>> shift1`;
     // two-axis arm: H pass `>> shift1`, V pass `>> 6`).
     let cx = (x_frac != 0).then(|| luma_filter_row(x_frac, hpel));
     let cy = (y_frac != 0).then(|| luma_filter_row(y_frac, hpel));
@@ -2834,7 +2837,7 @@ pub fn predict_luma_block_high_precision_hpel(
         cx,
         cy,
         shift1_for_bd(bit_depth),
-        14 - bit_depth as i32,
+        (14 - bit_depth as i32).max(2),
     ))
 }
 
@@ -3354,7 +3357,7 @@ fn predict_chroma_block_high_precision_c(
         cx,
         cy,
         shift1_for_bd(bit_depth),
-        14 - bit_depth as i32,
+        (14 - bit_depth as i32).max(2),
     ))
 }
 
@@ -3406,7 +3409,7 @@ pub fn predict_luma_block_high_precision_dmvr_hpel(
         cx,
         cy,
         shift1_for_bd(bit_depth),
-        14 - bit_depth as i32,
+        (14 - bit_depth as i32).max(2),
     ))
 }
 
@@ -3475,7 +3478,7 @@ pub fn predict_chroma_block_high_precision_dmvr(
         cx,
         cy,
         shift1_for_bd(bit_depth),
-        14 - bit_depth as i32,
+        (14 - bit_depth as i32).max(2),
     ))
 }
 
@@ -3869,6 +3872,15 @@ pub fn explicit_weighted_sample_pred(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integer_and_fractional_motion_keep_two_bits_at_depth_16() {
+        let src = PicturePlane::filled_bd(16, 16, u16::MAX, 16);
+        for mv in [MotionVector::ZERO, MotionVector { x: 3, y: -5 }] {
+            let out = predict_luma_block_high_precision_u16(2, 2, 8, 8, &src, mv, 16).unwrap();
+            assert_eq!(out, vec![65535 << 2; 64]);
+        }
+    }
 
     fn empty_field(w: u32, h: u32) -> MotionField {
         MotionField::new(w, h)
@@ -6394,8 +6406,8 @@ mod tests {
     }
 
     /// Round-trip Main12: integer-pel HP lift = src << (14 - 12) = 4.
-    /// This makes the "lift-by-(14-BD)" formula traceable across all
-    /// supported bit depths.
+    /// Above this depth, two fractional bits remain for the
+    /// interpolation result.
     #[test]
     fn predict_luma_hp_u16_main12_lift() {
         let src = PicturePlane::filled_bd(16, 16, 4095, 12);

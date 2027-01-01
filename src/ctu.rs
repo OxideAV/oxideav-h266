@@ -1400,7 +1400,8 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
         };
         let cabac_state =
             SliceCabacState::init_for_slice(slice_qp, sh.sh_cabac_init_flag, init_type);
-        let arith = ArithDecoder::new(cabac_payload)?;
+        let mut arith = ArithDecoder::new(cabac_payload)?;
+        arith.rice = crate::residual::RiceState::new(sps, sh);
         let leaf_ctxs = LeafCuCtxs::init_with_init_type(slice_qp.as_init_qp(), init_type);
 
         let sao_picture =
@@ -1629,6 +1630,7 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
         self.cabac =
             SliceCabacState::init_for_slice(slice_qp, sh.sh_cabac_init_flag, self.init_type);
         self.arith = ArithDecoder::new(cabac_payload)?;
+        self.arith.rice = crate::residual::RiceState::new(self.sps, sh);
         self.leaf_ctxs = LeafCuCtxs::init_with_init_type(slice_qp.as_init_qp(), self.init_type);
         self.sao_ctxs = SaoCtxs::init(slice_qp.as_init_qp());
         if self.alf_ctxs.is_some() {

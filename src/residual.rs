@@ -42,13 +42,9 @@
 //! parity sign inference) are live through [`RcOpts`] /
 //! [`decode_tb_coefficients_opts`].
 //!
-//! Scope restrictions:
-//! `transform_skip_flag = 0` (regular residual coding only, no TS
-//! ctxInc variants §9.3.4.2.8 eq. 1572 / §9.3.4.2.9 eqs. 1575..1581),
-//! `sps_persistent_rice_adaptation_enabled_flag = 0` (`HistValue = 0`),
-//! `sps_rrc_rice_extension_flag = 0` (`shiftVal = 0`), and zero-out
-//! off (`Log2ZoTb{W,H}` = full TB log2 sizes). Dequantisation
-//! (§8.7.3) lives in the sibling [`crate::dequant`] module.
+//! Regular residual coding uses per-component Rice history when the
+//! SPS enables it. Transform skip has a separate context model and
+//! slice-level Rice parameter. See [`crate::dequant`] for dequantisation.
 //!
 //! Spec reference: ITU-T H.266 | ISO/IEC 23090-3 (V4, 01/2026).
 
@@ -265,6 +261,76 @@ pub fn read_cu_chroma_qp_offset(
     Ok((true, idx))
 }
 
+/// H.266 clauses 7.3.11.11, 9.3.2.1 and 9.3.3.2.
+#[derive(Default)]
+pub(crate) struct RiceState {
+    initial: u32,
+    stat: [u32; 3],
+    persistent: bool,
+    extended_base: Option<u32>,
+    reverse_last: bool,
+}
+
+impl RiceState {
+    pub(crate) fn new(
+        sps: &crate::sps::SeqParameterSet,
+        sh: &crate::slice_header::StatefulSliceHeader,
+    ) -> Self {
+        let Some(rx) = sps.range_extension else {
+            return Self::default();
+        };
+        let depth = sps.bit_depth_y();
+        let persistent = rx.sps_persistent_rice_adaptation_enabled_flag;
+        let initial = if persistent {
+            2 * depth.saturating_sub(10).max(1).ilog2()
+        } else {
+            0
+        };
+        let intra = sh.sh_slice_type == crate::slice_header::SliceType::I;
+        let extended_base = rx
+            .sps_rrc_rice_extension_flag
+            .then_some(1 + u32::from(!intra) + u32::from(depth <= 12));
+        Self {
+            initial,
+            stat: [initial; 3],
+            persistent,
+            extended_base,
+            reverse_last: sh.sh_reverse_last_sig_coeff_flag,
+        }
+    }
+
+    pub(crate) fn restart(&mut self) {
+        self.stat = [self.initial; 3];
+    }
+
+    fn block(&self, component: usize) -> BlockRice {
+        BlockRice {
+            hist: if self.persistent {
+                1 << self.stat[component]
+            } else {
+                0
+            },
+            extended_base: self.extended_base,
+        }
+    }
+
+    // Only the first nonzero coded value changes this component's
+    // statistic. The current block keeps its original history.
+    fn update(&mut self, component: usize, pending: &mut bool, value: u32, is_remainder: bool) {
+        if *pending && value != 0 {
+            self.stat[component] =
+                (self.stat[component] + value.ilog2() + 2 * u32::from(is_remainder)) >> 1;
+            *pending = false;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct BlockRice {
+    hist: u32,
+    extended_base: Option<u32>,
+}
+
 /// Composite `(LastSignificantCoeffX, LastSignificantCoeffY)` value
 /// read per §7.3.11.11 + §9.3.4.2.4 + eqs. 199 / 200 / 202.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -308,7 +374,14 @@ pub fn read_last_sig_coeff_pos(
     )?;
     let x = last_sig_suffix(dec, prefix_x)?;
     let y = last_sig_suffix(dec, prefix_y)?;
-    Ok(LastSigCoeffPos { x, y })
+    if dec.rice.reverse_last {
+        Ok(LastSigCoeffPos {
+            x: (1 << log2_zo_tb_width) - 1 - x,
+            y: (1 << log2_zo_tb_height) - 1 - y,
+        })
+    } else {
+        Ok(LastSigCoeffPos { x, y })
+    }
 }
 
 /// Read the TR-binarised context-coded `last_sig_coeff_*_prefix` bins.
@@ -476,16 +549,6 @@ pub fn decode_exp_golomb_k(dec: &mut ArithDecoder<'_>, k: u32) -> Result<u32> {
 ///
 /// Then a per-sub-block sign-flag pass (bypass-coded) recovers signs.
 ///
-/// Restrictions vs. full spec (the flag-less entry points; dependent
-/// quantization and sign data hiding are live via
-/// [`decode_tb_coefficients_opts`] + [`RcOpts`]):
-/// * `transform_skip_flag = 0` — transform-skip residual coding uses a
-///   different ctxInc regime (§9.3.4.2.8 eq. 1572, §9.3.4.2.9 eqs.
-///   1575..1581) that is out of scope for this round.
-/// * `sps_persistent_rice_adaptation_enabled_flag = 0` — `HistValue`
-///   stays at 0 for the §9.3.3.2 neighbourhood fallback.
-/// * Zero-out (`MTS`, `SBT`) is treated as no-op: `Log2Zo{Tb}{Width,Height}`
-///   equal the full TB log2 dims.
 /// LFNST / MTS gating flags accumulated by `residual_coding()` while it
 /// walks the coefficient sub-blocks (§7.3.11.11). They drive whether the
 /// `lfnst_idx` / `mts_idx` syntax elements are present at the
@@ -712,6 +775,12 @@ pub fn decode_tb_coefficients_opts_sbt(
     } else {
         log2_h.min(5)
     };
+    if c_idx > 2 {
+        return Err(Error::invalid("h266 residual: invalid component index"));
+    }
+    let component = c_idx as usize;
+    let block = dec.rice.block(component);
+    let mut update = dec.rice.persistent;
     let zo_w = 1usize << log2_zo_w;
     let zo_h = 1usize << log2_zo_h;
     let last = read_last_sig_coeff_pos(dec, ctxs, log2_zo_w, log2_zo_h, log2_w, log2_h, c_idx)?;
@@ -970,10 +1039,11 @@ pub fn decode_tb_coefficients_opts_sbt(
                     log2_w,
                     log2_h,
                     n_tb_w as u32,
-                    4,
-                    q_state,
+                    block.extended_base.unwrap_or(4),
+                    block,
                 );
                 let rem = decode_abs_remainder(dec, rice, opts.log2_transform_range)?;
+                dec.rice.update(component, &mut update, rem, true);
                 let new_abs = a1 + 2 * rem;
                 abs_level[(yc as usize) * n_tb_w + (xc as usize)] = new_abs;
             }
@@ -983,17 +1053,10 @@ pub fn decode_tb_coefficients_opts_sbt(
         for n3 in (0..=first_pos_mode1).rev() {
             let pos_idx = start + (n3 as usize);
             let (xc, yc) = positions[pos_idx];
-            let rice = derive_rice_param(
-                xc,
-                yc,
-                &abs_level,
-                log2_w,
-                log2_h,
-                n_tb_w as u32,
-                0,
-                q_state,
-            );
+            let rice =
+                derive_rice_param(xc, yc, &abs_level, log2_w, log2_h, n_tb_w as u32, 0, block);
             let dec_abs = decode_dec_abs_level(dec, rice, opts.log2_transform_range)?;
+            dec.rice.update(component, &mut update, dec_abs, false);
             // dec_abs_level[n] encodes AbsLevel[xC][yC] offset by ZeroPos
             // (§7.4.11.11): when dec_abs_level == ZeroPos[n] then
             // AbsLevel is zero; when dec_abs_level < ZeroPos then
@@ -1082,10 +1145,8 @@ pub fn decode_tb_coefficients_opts_sbt(
     Ok((out, flags))
 }
 
-/// §9.3.3.2 Rice-parameter derivation for `abs_remainder[]` (baseLevel=4)
-/// or `dec_abs_level[]` (baseLevel=0). `HistValue` is taken as 0 since
-/// `sps_persistent_rice_adaptation_enabled_flag` is off in this
-/// scaffold; `sps_rrc_rice_extension_flag` is off so `shiftVal = 0`.
+/// Derive the Rice parameter from the five-neighbour absolute level
+/// sum. The extended scale also applies to bypass-coded levels.
 fn derive_rice_param(
     x_c: u32,
     y_c: u32,
@@ -1094,9 +1155,8 @@ fn derive_rice_param(
     log2_full_tb_h: u32,
     n_tb_w: u32,
     base_level: u32,
-    _q_state: i32,
+    block: BlockRice,
 ) -> u32 {
-    let hist_value = 0u32; // persistent rice adaptation off
     let loc = loc_sum_abs_rice(
         x_c,
         y_c,
@@ -1104,12 +1164,21 @@ fn derive_rice_param(
         log2_full_tb_w,
         log2_full_tb_h,
         n_tb_w,
-        hist_value,
+        block.hist,
     );
-    // shiftVal = 0 when !sps_rrc_rice_extension_flag (eq. 1533).
-    let shift_val = 0u32;
-    let clipped = ((loc >> shift_val) as i32 - (base_level as i32) * 5).clamp(0, 31) as u32;
-    rice_param_from_loc_sum_abs(clipped)
+    let shift = if block.extended_base.is_some() {
+        match loc {
+            0..32 => 0,
+            32..128 => 2,
+            128..512 => 4,
+            512..2048 => 6,
+            _ => 8,
+        }
+    } else {
+        0
+    };
+    let clipped = (loc >> shift).saturating_sub(5 * base_level).min(31);
+    rice_param_from_loc_sum_abs(clipped) + shift
 }
 
 /// §9.3.3.11 `abs_remainder[]` binarisation decode.
@@ -1472,6 +1541,70 @@ pub fn decode_ts_tb_coefficients_range(
 mod tests {
     use super::*;
 
+    #[test]
+    fn extended_rice_changes_order_at_each_threshold() {
+        let state = BlockRice {
+            hist: 0,
+            extended_base: Some(2),
+        };
+        for (sum, expected) in [
+            (31, 3),
+            (32, 3),
+            (127, 5),
+            (128, 5),
+            (511, 7),
+            (512, 7),
+            (2047, 9),
+            (2048, 9),
+        ] {
+            let mut levels = [0; 16];
+            levels[1] = sum;
+            assert_eq!(
+                derive_rice_param(0, 0, &levels, 2, 2, 4, 0, state),
+                expected
+            );
+        }
+        let mut levels = [0; 16];
+        levels[1] = 32;
+        assert_eq!(derive_rice_param(0, 0, &levels, 2, 2, 4, 2, state), 2);
+    }
+
+    #[test]
+    fn rice_history_is_per_component_and_changes_once_per_block() {
+        let mut state = RiceState {
+            initial: 2,
+            stat: [2; 3],
+            persistent: true,
+            ..Default::default()
+        };
+        let mut pending = true;
+        let block = state.block(1);
+        state.update(1, &mut pending, 0, true);
+        assert!(pending);
+        state.update(1, &mut pending, 64, true);
+        state.update(1, &mut pending, 1, false);
+        assert_eq!(block.hist, 4);
+        assert_eq!(state.block(1).hist, 32);
+        assert_eq!(state.stat, [2, 5, 2]);
+        let mut pending = true;
+        state.update(2, &mut pending, 16, false);
+        assert_eq!(state.stat, [2, 5, 3]);
+        state.restart();
+        assert_eq!(state.stat, [2; 3]);
+    }
+
+    #[test]
+    fn reverse_last_uses_coded_rectangle() {
+        let read = |reverse| {
+            let mut dec = ArithDecoder::new(&[0; 16]).unwrap();
+            dec.rice.reverse_last = reverse;
+            read_last_sig_coeff_pos(&mut dec, &mut ResidualCtxs::init(25), 4, 5, 5, 6, 0).unwrap()
+        };
+        let a = read(false);
+        let b = read(true);
+        assert_eq!((a.x + b.x, a.y + b.y), (15, 31));
+    }
+
     /// Exp-Golomb-0 of a zero-stream yields 0 (prefix=0, suffix=0).
     #[test]
     fn exp_golomb_zero_stream() {
@@ -1651,9 +1784,9 @@ mod tests {
     #[test]
     fn derive_rice_param_zero_neighbourhood() {
         let abs = vec![0u32; 16];
-        let rice_abs_rem = derive_rice_param(0, 0, &abs, 2, 2, 4, 4, 0);
+        let rice_abs_rem = derive_rice_param(0, 0, &abs, 2, 2, 4, 4, BlockRice::default());
         assert_eq!(rice_abs_rem, 0);
-        let rice_dec_abs = derive_rice_param(0, 0, &abs, 2, 2, 4, 0, 0);
+        let rice_dec_abs = derive_rice_param(0, 0, &abs, 2, 2, 4, 0, BlockRice::default());
         assert_eq!(rice_dec_abs, 0);
     }
 
