@@ -1287,6 +1287,15 @@ impl StreamDecoder {
                         sh.sh_collocated_ref_idx,
                     );
                 }
+                // Preserve the resolved POC (including LSB-only lookups)
+                // with this picture's motion, independent of future DPB marking.
+                for (entries, refs) in built.iter().zip([&l0, &l1]) {
+                    for (entry, reference) in entries.iter().zip(refs) {
+                        if entry.kind == RefPicKind::LongTerm {
+                            walker.mark_long_term(reference.poc);
+                        }
+                    }
+                }
                 walker.set_ref_pic_list_l0(l0);
                 walker.set_ref_pic_list_l1(l1);
                 walker.set_temporal_mvp(

@@ -690,14 +690,22 @@ pub fn derive_collocated_mv_subblock_pub(
     curr_ref_poc: i32,
     inputs: &SbTmvpFuseInputs<'_>,
 ) -> (MotionVector, bool) {
-    derive_collocated_mv_subblock(col, x, curr_ref_poc, inputs)
+    derive_collocated_mv_subblock(col, x, curr_ref_poc, inputs, RefMarkings::default())
 }
 
-fn derive_collocated_mv_subblock(
+/// Reference status at the time each picture was decoded (§8.5.2.12).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct RefMarkings<'a> {
+    pub curr: &'a [i32],
+    pub col: &'a [i32],
+}
+
+pub(crate) fn derive_collocated_mv_subblock(
     col: ColBlockMotion,
     x: i32,
     curr_ref_poc: i32,
     inputs: &SbTmvpFuseInputs<'_>,
+    marking: RefMarkings<'_>,
 ) -> (MotionVector, bool) {
     // §8.5.2.12 first bullet — intra / IBC / palette colCb.
     if !col.mode_inter {
@@ -751,6 +759,10 @@ fn derive_collocated_mv_subblock(
             None => return (MotionVector::ZERO, false),
         }
     };
+    let long_term = marking.curr.contains(&curr_ref_poc);
+    if long_term != marking.col.contains(&col_ref_poc) {
+        return (MotionVector::ZERO, false);
+    }
     let col_poc_diff = inputs.col_pic_poc.wrapping_sub(col_ref_poc);
     let curr_poc_diff = inputs.curr_pic_poc.wrapping_sub(curr_ref_poc);
 
@@ -759,9 +771,8 @@ fn derive_collocated_mv_subblock(
         return (MotionVector::ZERO, false);
     }
 
-    // Eq. 600 short-circuit when the POC distances are equal (also the
-    // long-term-reference path, which the fuse models as equal-distance).
-    let scaled = if col_poc_diff == curr_poc_diff {
+    // Eq. 600 uses the compressed MV directly for two long-term references.
+    let scaled = if long_term || col_poc_diff == curr_poc_diff {
         MotionVector {
             x: mv_col.x.clamp(-131072, 131071),
             y: mv_col.y.clamp(-131072, 131071),
@@ -812,6 +823,15 @@ pub fn fill_subblock_motion(
     inputs: &SbTmvpFuseInputs<'_>,
     col_sampler: ColMotionSampler<'_>,
 ) -> SbColGrid {
+    fill_marked_subblocks(record, inputs, col_sampler, RefMarkings::default())
+}
+
+pub(crate) fn fill_marked_subblocks(
+    record: &SbTmvpRecord,
+    inputs: &SbTmvpFuseInputs<'_>,
+    col_sampler: ColMotionSampler<'_>,
+    marking: RefMarkings<'_>,
+) -> SbColGrid {
     let grid = record.grid;
     let num_sb_x = grid.num_sb_x;
     let num_sb_y = grid.num_sb_y;
@@ -842,10 +862,10 @@ pub fn fill_subblock_motion(
 
             // §8.5.2.12 (sbFlag = 1) — L0.
             let (mv_l0, avail_l0) =
-                derive_collocated_mv_subblock(col, 0, inputs.curr_ref_poc_l0, inputs);
+                derive_collocated_mv_subblock(col, 0, inputs.curr_ref_poc_l0, inputs, marking);
             // L1 only on B-slices.
             let (mv_l1, avail_l1) = if is_b {
-                derive_collocated_mv_subblock(col, 1, inputs.curr_ref_poc_l1, inputs)
+                derive_collocated_mv_subblock(col, 1, inputs.curr_ref_poc_l1, inputs, marking)
             } else {
                 (MotionVector::ZERO, false)
             };
@@ -1590,6 +1610,36 @@ mod tests {
             assert!(sb.pred_flag_l0);
             assert_eq!(sb.mv_l0, mv(32, 0));
         }
+    }
+
+    #[test]
+    fn long_term_subblock_rejects_mixed_pairs_and_skips_scaling() {
+        let resolver = |_: i32, _: i32| Some(4);
+        let inputs = fuse_inputs(0, 0, SliceType::P, &resolver);
+        let mv = MotionVector::from_int_pel(1, -2);
+        let derive =
+            |marking| derive_collocated_mv_subblock(col_inter_l0(mv), 0, 2, &inputs, marking);
+        assert_eq!(
+            derive(RefMarkings {
+                curr: &[2],
+                col: &[4]
+            }),
+            (mv, true)
+        );
+        assert_eq!(
+            derive(RefMarkings {
+                curr: &[2],
+                col: &[]
+            }),
+            (MotionVector::ZERO, false)
+        );
+        assert_eq!(
+            derive(RefMarkings {
+                curr: &[],
+                col: &[4]
+            }),
+            (MotionVector::ZERO, false)
+        );
     }
 
     #[test]

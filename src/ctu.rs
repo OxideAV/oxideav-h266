@@ -81,9 +81,9 @@ use crate::gpm::{GpmContext, derive_gpm_mn, derive_gpm_partition, derive_gpm_par
 use crate::inter::{
     HmvpTable, MotionField, MotionVector, MvField, ReferencePicture, TemporalMergeInputs,
     apply_mmvd_to_base_with_poc, build_merge_cand_list, build_merge_cand_list_b, ciip_intra_weight,
-    derive_mmvd_offset, derive_spatial_merge_candidates, derive_temporal_merge_candidate,
-    predict_chroma_block, predict_chroma_block_bipred_bcw, predict_luma_block_bipred_bcw_hpel,
-    predict_luma_block_high_precision_hpel, predict_luma_block_hpel,
+    derive_mmvd_offset, derive_spatial_merge_candidates, predict_chroma_block,
+    predict_chroma_block_bipred_bcw, predict_luma_block_bipred_bcw_hpel,
+    predict_luma_block_high_precision_hpel, predict_luma_block_hpel, temporal_merge_for_ref,
 };
 use crate::intra::{IntraPredParams, RefSamples, predict_intra};
 use crate::leaf_cu::{
@@ -2581,12 +2581,14 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
         self.last_cu_qp_y = Some(qp_y);
     }
 
-    /// §8.3.5 — RefIdxSymL0 / RefIdxSymL1 for symmetric MVDs. Every
-    /// [`ReferencePicture`] this walker holds is short-term (the DPB
-    /// glue carries no long-term marking), so the short-term-only
-    /// conditions collapse to the POC comparisons. Runs over the
-    /// active lists with `DiffPicOrderCnt(curr, ref) = currPoc −
-    /// refPoc`.
+    pub(crate) fn mark_long_term(&mut self, poc: i32) {
+        if !self.motion_field.is_long_term(poc) {
+            self.motion_field.long_term_pocs.push(poc);
+        }
+    }
+
+    /// §8.3.5 — RefIdxSymL0 / RefIdxSymL1 for symmetric MVDs.
+    /// Only short-term pictures are candidates in either direction.
     fn derive_ref_idx_sym(&self) -> (i32, i32) {
         let curr = self.current_poc;
         // Forward pass: L0 wants the nearest ref with POC < curr,
@@ -2595,6 +2597,9 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
             let mut best = -1i32;
             let mut best_diff = 0i64;
             for (i, r) in list.iter().enumerate() {
+                if self.motion_field.is_long_term(r.poc) {
+                    continue;
+                }
                 let diff = i64::from(curr) - i64::from(r.poc);
                 let ok = if before { diff > 0 } else { diff < 0 };
                 if !ok {
@@ -3171,7 +3176,8 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
             no_backward_pred: self.no_backward_pred_flag(),
             collocated_from_l0: self.collocated_from_l0,
         };
-        let l0_mv = derive_temporal_merge_candidate(&l0_inputs);
+        let l0_mv =
+            temporal_merge_for_ref(&l0_inputs, self.motion_field.is_long_term(curr_ref_poc_l0));
         if !is_b {
             return l0_mv;
         }
@@ -3186,7 +3192,8 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
             x: 1,
             ..l0_inputs.clone()
         };
-        let l1_mv = derive_temporal_merge_candidate(&l1_inputs);
+        let l1_mv =
+            temporal_merge_for_ref(&l1_inputs, self.motion_field.is_long_term(curr_ref_poc_l1));
         match (l0_mv, l1_mv) {
             (Some(l0), Some(l1)) => Some(MvField {
                 mv_l0: l0.mv_l0,
@@ -6828,9 +6835,7 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
         // pointers; this dispatches into the equal-POC shortcut
         // (eqs. 557 – 560), the opposite-sign branch (eqs. 564 / 565),
         // or the §8.5.2.12 distScaleFactor scaling (eqs. 561 – 580 /
-        // 601 – 605) automatically based on the POC layout. LT refs
-        // are not modelled yet — passed through as `false` to keep the
-        // short-term branch active.
+        // 601 – 605) automatically based on the POC layout and reference marking.
         if info.inter.merge_data.mmvd_merge_flag {
             let off = derive_mmvd_offset(
                 info.inter.merge_data.mmvd_distance_idx,
@@ -6860,8 +6865,8 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
                 off,
                 curr_poc_diff_l0,
                 curr_poc_diff_l1,
-                /*lt_l0*/ false,
-                /*lt_l1*/ false,
+                self.motion_field.is_long_term(poc_l0),
+                self.motion_field.is_long_term(poc_l1),
             );
             if crate::dbg_env::var_os("H266_DBG_MMVD").is_some() {
                 eprintln!(
@@ -7041,8 +7046,8 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
                     chosen.pred_flag_l0,
                     chosen.pred_flag_l1,
                     bracketed_same_diff_poc,
-                    /*is_strp_l0*/ true,
-                    /*is_strp_l1*/ true,
+                    !self.motion_field.is_long_term(rp0.poc),
+                    !self.motion_field.is_long_term(rp1.poc),
                     /*motion_model_idc*/ 0,
                     /*merge_subblock_flag*/ false,
                     // r449 — §8.5.6.1: an SMVD CU never runs BDOF.
@@ -7106,8 +7111,8 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
                             chosen.pred_flag_l0,
                             chosen.pred_flag_l1,
                             bracketed_same_diff_poc,
-                            /*is_strp_l0*/ true,
-                            /*is_strp_l1*/ true,
+                            !self.motion_field.is_long_term(rp0.poc),
+                            !self.motion_field.is_long_term(rp1.poc),
                             /*motion_model_idc*/ 0,
                             /*merge_subblock_flag*/ false,
                             // r449 — §8.5.6.1: `sym_mvd_flag == 0` is a
@@ -7480,13 +7485,7 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
                 // §8.5.5.1 bdofUsedFlag derivation (round-31). The
                 // §8.5.6.5 refinement runs in place of the eq. 980
                 // default-weighted average when every gating bullet
-                // holds. Long-term reference classification is not
-                // modelled by the round-23 [`ReferencePicture`]
-                // record; we conservatively treat both refs as STRP
-                // (matching every existing bipred fixture). Symmetric
-                // POC distance is computed from the per-list
-                // reference POCs against `current_poc`. RPR resampling
-                // is not active in the scaffold.
+                // holds, including short-term marking on both references.
                 let curr_poc = self.current_poc;
                 let same_diff_poc =
                     curr_poc.wrapping_sub(rp0.poc) == rp1.poc.wrapping_sub(curr_poc);
@@ -7498,8 +7497,8 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
                         chosen.pred_flag_l0,
                         chosen.pred_flag_l1,
                         same_diff_poc,
-                        /*is_strp_l0*/ true,
-                        /*is_strp_l1*/ true,
+                        !self.motion_field.is_long_term(rp0.poc),
+                        !self.motion_field.is_long_term(rp1.poc),
                         /*motion_model_idc*/ 0,
                         /*merge_subblock_flag*/ false,
                         // r449 — §8.5.6.1: `sym_mvd_flag == 0` is a
@@ -9803,8 +9802,14 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
                 no_backward_pred: self.no_backward_pred_flag(),
                 collocated_from_l0: self.collocated_from_l0,
             };
-            crate::inter::derive_temporal_collocated_at(&inputs, x_col_cb, y_col_cb)
-                .map(|f| f.mv_l0)
+            crate::inter::fetch_collocated_mv(
+                col_pic.motion_field.as_ref()?,
+                x_col_cb,
+                y_col_cb,
+                &inputs,
+                self.motion_field.is_long_term(current_ref_poc),
+            )
+            .map(|f| f.mv_l0)
         };
         let mv_l0 = derive_one(0);
         let mv_l1 = if is_b { derive_one(1) } else { None };
@@ -10012,18 +10017,24 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
             temp_mv,
         );
         let ctr_col = col_sampler((xc >> 3) << 3, (yc >> 3) << 3);
-        let (ctr_mv_l0, ctr_pred_l0) = crate::sbtmvp::derive_collocated_mv_subblock_pub(
+        let marking = crate::sbtmvp::RefMarkings {
+            curr: &self.motion_field.long_term_pocs,
+            col: &mf.long_term_pocs,
+        };
+        let (ctr_mv_l0, ctr_pred_l0) = crate::sbtmvp::derive_collocated_mv_subblock(
             ctr_col,
             0,
             curr_ref_poc_l0,
             &fuse_inputs,
+            marking,
         );
         let (ctr_mv_l1, ctr_pred_l1) = if is_b {
-            crate::sbtmvp::derive_collocated_mv_subblock_pub(
+            crate::sbtmvp::derive_collocated_mv_subblock(
                 ctr_col,
                 1,
                 curr_ref_poc_l1,
                 &fuse_inputs,
+                marking,
             )
         } else {
             (MotionVector::ZERO, false)
@@ -10074,7 +10085,7 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
         col_pic: &ReferencePicture,
         out: &mut PictureBuffer,
     ) -> Result<()> {
-        use crate::sbtmvp::{ColBlockMotion, SbTmvpFuseInputs, fill_subblock_motion};
+        use crate::sbtmvp::{ColBlockMotion, SbTmvpFuseInputs, fill_marked_subblocks};
 
         let xcb = cu.cu.x as i32;
         let ycb = cu.cu.y as i32;
@@ -10125,7 +10136,15 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
             poc_of_col_ref: &|_list_col: i32, _ref_idx: i32| Some(self.current_poc),
         };
 
-        let sb_grid = fill_subblock_motion(record, &fuse_inputs, &col_sampler);
+        let sb_grid = fill_marked_subblocks(
+            record,
+            &fuse_inputs,
+            &col_sampler,
+            crate::sbtmvp::RefMarkings {
+                curr: &self.motion_field.long_term_pocs,
+                col: &mf.long_term_pocs,
+            },
+        );
         let sb_w = record.grid.sb_width as u32;
         let sb_h = record.grid.sb_height as u32;
         if crate::dbg_env::var_os("H266_DBG_SBTMVP").is_some() {
@@ -10902,7 +10921,12 @@ impl<'a, 'b> CtuWalker<'a, 'b> {
             no_backward_pred: self.no_backward_pred_flag(),
             collocated_from_l0: self.collocated_from_l0,
         };
-        let r = crate::amvp::derive_temporal_amvp_candidate(&inputs, col_pic, amvr);
+        let r = crate::amvp::temporal_amvp_for_ref(
+            &inputs,
+            col_pic,
+            amvr,
+            self.motion_field.is_long_term(current_ref_poc),
+        );
         if dbg_cu_enabled() {
             let br = self
                 .motion_field // placeholder to keep borrowck simple; col cell dumped below

@@ -198,6 +198,9 @@ pub struct MotionField {
     /// means unresolved — consumers fall back to their legacy
     /// equal-distance behaviour (encoder-side scaffolds).
     pub ref_pocs: Vec<(i32, i32)>,
+    // §8.5.2.12 needs the marking at the time the collocated picture
+    // was decoded. The same POC may subsequently change status.
+    pub(crate) long_term_pocs: Vec<i32>,
     /// r429 — §6.4.4 availability region: `(x0, y0, x1, y1, col_cap)`
     /// in luma samples (`x0..x1` / `y0..y1` half-open, plus an
     /// exclusive column cap for the WPP `xNbCtb >= xCurrCtb + 1` arm).
@@ -211,6 +214,10 @@ pub struct MotionField {
 }
 
 impl MotionField {
+    pub(crate) fn is_long_term(&self, poc: i32) -> bool {
+        self.long_term_pocs.contains(&poc)
+    }
+
     pub fn new(pic_w_luma: u32, pic_h_luma: u32) -> Self {
         let bw = pic_w_luma.div_ceil(4);
         let bh = pic_h_luma.div_ceil(4);
@@ -219,6 +226,7 @@ impl MotionField {
             blocks_h: bh,
             field: vec![MvField::UNAVAILABLE; (bw * bh) as usize],
             ref_pocs: Vec::new(),
+            long_term_pocs: Vec::new(),
             region: None,
         }
     }
@@ -1804,6 +1812,13 @@ pub fn compress_temporal_mv(mv: MotionVector) -> MotionVector {
 /// * `colPocDiff == 0` (the spec's degenerate case — division by zero
 ///   in eq. 601 — folded into "availableFlagLXCol = 0").
 pub fn derive_temporal_merge_candidate(inputs: &TemporalMergeInputs<'_>) -> Option<MvField> {
+    temporal_merge_for_ref(inputs, false)
+}
+
+pub(crate) fn temporal_merge_for_ref(
+    inputs: &TemporalMergeInputs<'_>,
+    long_term: bool,
+) -> Option<MvField> {
     let mf = inputs.col_pic.motion_field.as_ref()?;
 
     // ---- Step 1: bottom-right collocated position --------------------
@@ -1832,7 +1847,7 @@ pub fn derive_temporal_merge_candidate(inputs: &TemporalMergeInputs<'_>) -> Opti
                 inputs.col_pic.poc
             );
         }
-        if let Some(mv) = fetch_collocated_mv(mf, x_col_cb, y_col_cb, inputs) {
+        if let Some(mv) = fetch_collocated_mv(mf, x_col_cb, y_col_cb, inputs, long_term) {
             return Some(mv);
         }
         tried_br = true;
@@ -1844,7 +1859,7 @@ pub fn derive_temporal_merge_candidate(inputs: &TemporalMergeInputs<'_>) -> Opti
     let y_col_ctr = inputs.ycb + (inputs.cb_h >> 1);
     let x_col_cb = (x_col_ctr >> 3) << 3;
     let y_col_cb = (y_col_ctr >> 3) << 3;
-    fetch_collocated_mv(mf, x_col_cb, y_col_cb, inputs)
+    fetch_collocated_mv(mf, x_col_cb, y_col_cb, inputs, long_term)
 }
 
 /// r447 — public positional wrapper over the §8.5.2.12 collocated
@@ -1858,7 +1873,7 @@ pub fn derive_temporal_collocated_at(
     y_col_cb: i32,
 ) -> Option<MvField> {
     let mf = inputs.col_pic.motion_field.as_ref()?;
-    fetch_collocated_mv(mf, x_col_cb, y_col_cb, inputs)
+    fetch_collocated_mv(mf, x_col_cb, y_col_cb, inputs, false)
 }
 
 /// Fetch + scale the collocated MV at the spec-derived 8x8-aligned
@@ -1869,11 +1884,12 @@ pub fn derive_temporal_collocated_at(
 /// The returned `MvField` is uni-pred L0 — caller is responsible for
 /// fusing the L0 and L1 halves into a single bi-pred record when the
 /// slice is B and both invocations succeed.
-fn fetch_collocated_mv(
+pub(crate) fn fetch_collocated_mv(
     mf: &MotionField,
     x_col_cb: i32,
     y_col_cb: i32,
     inputs: &TemporalMergeInputs<'_>,
+    long_term: bool,
 ) -> Option<MvField> {
     let raw = mf.get_at_luma(x_col_cb, y_col_cb);
     if !raw.available || !raw.mode_inter {
@@ -1923,6 +1939,10 @@ fn fetch_collocated_mv(
         }
         None => inputs.col_ref_poc,
     };
+    // §8.5.2.12 rejects a mixed pair before trying the centre fallback.
+    if long_term != mf.is_long_term(col_ref_poc) {
+        return None;
+    }
     let col_poc_diff = inputs.col_pic.poc.wrapping_sub(col_ref_poc);
     let curr_poc_diff = inputs.current_poc.wrapping_sub(inputs.current_ref_poc);
     if col_poc_diff == 0 {
@@ -1930,9 +1950,8 @@ fn fetch_collocated_mv(
         return None;
     }
 
-    // Eq. 600 short-circuit when distances are equal (or LT references —
-    // not modelled in round-25, but an equal-distance path covers it).
-    let scaled = if col_poc_diff == curr_poc_diff {
+    // Eq. 600 never scales motion between two long-term references.
+    let scaled = if long_term || col_poc_diff == curr_poc_diff {
         MotionVector {
             x: mv_col.x.clamp(-131072, 131071),
             y: mv_col.y.clamp(-131072, 131071),

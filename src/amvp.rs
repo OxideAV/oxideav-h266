@@ -71,8 +71,7 @@
 
 use crate::amvr::AmvrShift;
 use crate::inter::{
-    HmvpTable, MotionField, MotionVector, MvField, TemporalMergeInputs,
-    derive_temporal_merge_candidate,
+    HmvpTable, MotionField, MotionVector, MvField, TemporalMergeInputs, temporal_merge_for_ref,
 };
 
 /// Maximum AMVP candidate-list length (§8.5.2.9 — the list is padded to
@@ -368,7 +367,7 @@ pub struct AmvpTemporalInputs {
 /// `Option<MotionVector>`. The §8.5.2.11 / §8.5.2.12 collocated walk
 /// (bottom-right → centre fallback, §8.5.2.12 list selection, §8.5.2.15
 /// buffer compression, eqs. 598 – 605 POC scaling) is shared verbatim
-/// with the merge path via [`derive_temporal_merge_candidate`]; this
+/// with the merge path via [`crate::inter::derive_temporal_merge_candidate`]; this
 /// wrapper layers on the AMVP-specific pieces:
 ///
 /// * The §8.5.2.11 first bullet gate: when `ph_temporal_mvp_enabled` is
@@ -391,6 +390,15 @@ pub fn derive_temporal_amvp_candidate(
     inputs: &AmvpTemporalInputs,
     col_pic: &crate::inter::ReferencePicture,
     amvr: AmvrShift,
+) -> Option<MotionVector> {
+    temporal_amvp_for_ref(inputs, col_pic, amvr, false)
+}
+
+pub(crate) fn temporal_amvp_for_ref(
+    inputs: &AmvpTemporalInputs,
+    col_pic: &crate::inter::ReferencePicture,
+    amvr: AmvrShift,
+    long_term: bool,
 ) -> Option<MotionVector> {
     // §8.5.2.11 first bullet: ph_temporal_mvp_enabled_flag == 0 OR
     // (cbWidth * cbHeight) <= 32 → availableFlagLXCol = 0.
@@ -421,7 +429,7 @@ pub fn derive_temporal_amvp_candidate(
         no_backward_pred: inputs.no_backward_pred,
         collocated_from_l0: inputs.collocated_from_l0,
     };
-    let col = derive_temporal_merge_candidate(&merge_inputs)?;
+    let col = temporal_merge_for_ref(&merge_inputs, long_term)?;
 
     // §8.5.2.9 step-3 last bullet — AMVR-round the produced mvLXCol.
     Some(round_mv_amvr(col.mv_l0, amvr))
@@ -867,6 +875,26 @@ mod tests {
             no_backward_pred: false,
             collocated_from_l0: true,
         }
+    }
+
+    #[test]
+    fn temporal_amvp_uses_the_marking_from_each_picture() {
+        let mv = MotionVector::from_int_pel(8, -4);
+        let mut col = col_pic_uniform(32, 32, 8, mv);
+        let inputs = amvp_temporal_inputs(0, 0, 16, 16, 12, 4, 4);
+        // Both references have POC 4, but their distances differ.
+        let derive =
+            |pic: &ReferencePicture, lt| temporal_amvp_for_ref(&inputs, pic, AmvrShift(0), lt);
+        assert_eq!(
+            derive(&col, false),
+            Some(MotionVector::from_int_pel(16, -8))
+        );
+        assert_eq!(derive(&col, true), None);
+        std::sync::Arc::make_mut(col.motion_field.as_mut().unwrap())
+            .long_term_pocs
+            .push(4);
+        assert_eq!(derive(&col, false), None);
+        assert_eq!(derive(&col, true), Some(mv));
     }
 
     #[test]
