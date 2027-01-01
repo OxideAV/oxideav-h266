@@ -471,7 +471,7 @@ pub fn one_d_transform(
 }
 
 /// r487 — one inverse-transform kernel flattened for the multiply:
-/// `weights[ i * n + j ]` is the contribution of coefficient `j` to
+/// `weights[ j * n + i ]` is the contribution of coefficient `j` to
 /// output sample `i` (eq. 1177 / 1178), built once per (type, size)
 /// from the §8.7.4.5 tables — the DCT-II column-stride sampling and
 /// antisymmetry reflections, the printed-transposed DST-VII / DCT-VIII
@@ -482,20 +482,22 @@ struct Kernel {
     /// Coefficients beyond this index never contribute (the 32-point
     /// DST-VII / DCT-VIII kernels are limited to the low 16).
     max_non_zero: usize,
+    constant_dc: bool,
     weights: Vec<i32>,
 }
 
 impl Kernel {
     fn build(n: usize, max_non_zero: usize, weight: impl Fn(usize, usize) -> i32) -> Self {
-        let mut weights = vec![0i32; n * n];
+        let mut weights = vec![0i32; max_non_zero * n];
         for i in 0..n {
             for j in 0..max_non_zero {
-                weights[i * n + j] = weight(i, j);
+                weights[j * n + i] = weight(i, j);
             }
         }
         Self {
             n,
             max_non_zero,
+            constant_dc: weights[..n].iter().all(|&v| v == 64),
             weights,
         }
     }
@@ -584,16 +586,47 @@ pub(crate) fn one_d_transform_into(
             tr_type
         )));
     };
-    let nz = non_zero_s.min(k.max_non_zero);
-    let x = &x[..nz];
-    for (y_i, row) in y[..k.n].iter_mut().zip(k.weights.chunks_exact(k.n)) {
-        let mut acc = 0i32;
-        for (w, v) in row[..nz].iter().zip(x) {
-            acc = acc.wrapping_add(w.wrapping_mul(*v));
-        }
-        *y_i = acc;
-    }
+    k.apply(&x[..non_zero_s], y);
     Ok(())
+}
+
+impl Kernel {
+    // Both transforms resolve the kernel once per dimension. A DCT-II
+    // with only its DC term has the same value at every position.
+    #[inline]
+    fn apply(&self, input: &[i32], out: &mut [i32]) {
+        let n = self.n;
+        let nz = input.len().min(self.max_non_zero);
+        let out = &mut out[..n];
+        if nz == 0 {
+            out.fill(0);
+        } else if nz == 1 && self.constant_dc {
+            out.fill(input[0].wrapping_mul(64));
+        } else {
+            // Store all contributions of a coefficient together. Fixed
+            // widths let LLVM vectorize across independent samples.
+            let x = &input[..nz];
+            match n {
+                2 => self.accumulate::<2>(x, out),
+                4 => self.accumulate::<4>(x, out),
+                8 => self.accumulate::<8>(x, out),
+                16 => self.accumulate::<16>(x, out),
+                32 => self.accumulate::<32>(x, out),
+                64 => self.accumulate::<64>(x, out),
+                _ => unreachable!(),
+            }
+        }
+    }
+    #[inline]
+    fn accumulate<const N: usize>(&self, x: &[i32], out: &mut [i32]) {
+        let mut acc = [0i32; N];
+        for (&v, row) in x.iter().zip(self.weights.as_chunks::<N>().0) {
+            for (dst, &w) in acc.iter_mut().zip(row) {
+                *dst = dst.wrapping_add(w.wrapping_mul(v));
+            }
+        }
+        out.copy_from_slice(&acc);
+    }
 }
 
 /// Eq. 1178 multiply over a §8.7.4.5 table kept byte-for-byte as
@@ -888,16 +921,17 @@ pub const COEFF_MAX: i32 = (1 << 15) - 1;
 /// mid-shift of 7 (eq. 1173) and final bdShift (eqs. 1174 / 1175).
 ///
 /// Inputs:
-/// * `n_tb_w`, `n_tb_h` — transform-block dimensions (each ∈ {4, 8, 16,
-///   32} for this increment).
+/// * `n_tb_w`, `n_tb_h` — powers of two from 1 to 64 for DCT-II.
+///   DST-VII and DCT-VIII support 4 through 32. A length of 1
+///   bypasses that dimension.
 /// * `non_zero_w`, `non_zero_h` — non-zero coefficient ranges (eqs.
 ///   1171 / 1172; caller computes from `trType`).
 /// * `tr_type_hor`, `tr_type_ver` — kernel selectors.
 /// * `d` — row-major TB of scaled transform coefficients, length
 ///   `n_tb_w * n_tb_h`.
-/// * `bit_depth` — BitDepth of the current component (the spec's
+/// * `bit_depth` — bit depth from 8 through 16 (the spec's
 ///   `BitDepth` from §7.4.3.4).
-/// * `log2_transform_range` — spec's `Log2TransformRange` (default 15).
+/// * `log2_transform_range` — coefficient precision (15 to 20, default 15).
 ///
 /// Output: row-major residual array of the same dimensions.
 ///
@@ -914,126 +948,92 @@ pub fn inverse_transform_2d(
     bit_depth: u32,
     log2_transform_range: u32,
 ) -> Result<Vec<i32>> {
-    if d.len() != n_tb_w * n_tb_h {
+    if !(1..=64).contains(&n_tb_w)
+        || !(1..=64).contains(&n_tb_h)
+        || non_zero_w > n_tb_w
+        || non_zero_h > n_tb_h
+        || d.len() != n_tb_w * n_tb_h
+    {
         return Err(Error::invalid(format!(
-            "h266 2D xfm: input array length {} != {}x{}",
-            d.len(),
-            n_tb_w,
-            n_tb_h
+            "h266 2D xfm: invalid {n_tb_w}x{n_tb_h} transform with a {non_zero_w}x{non_zero_h} nonzero region and {} coefficients",
+            d.len()
         )));
     }
-    if n_tb_w > 64 || n_tb_h > 64 || non_zero_w > n_tb_w || non_zero_h > n_tb_h {
-        return Err(Error::invalid(format!(
-            "h266 2D xfm: {n_tb_w}x{n_tb_h} block with a {non_zero_w}x{non_zero_h} non-zero \
-             region is outside the transform sizes"
-        )));
+    if !(8..=16).contains(&bit_depth) || !(15..=20).contains(&log2_transform_range) {
+        return Err(Error::invalid(
+            "h266 2D xfm: invalid bit depth or transform range",
+        ));
     }
-    // r487 — one scratch column / row per call instead of a vector
-    // per transformed line; a line of zeros transforms to zeros and
-    // is skipped (the output buffers start zeroed).
-    let mut line_in = [0i32; 64];
-    let mut line_out = [0i32; 64];
-    // Step 1 — vertical 1D transform for each non-zero column when
-    // nTbH > 1. Result is `e[x][y]`, held as a row-major
-    // `n_tb_w * n_tb_h` buffer.
-    let e = if n_tb_h > 1 {
-        let mut e = vec![0i32; n_tb_w * n_tb_h];
+    let resolve = |ty, n| {
+        if n == 1 {
+            Ok(None)
+        } else {
+            kernel(ty, n).map(Some).ok_or_else(|| {
+                Error::unsupported(format!("h266 transform: unsupported {ty:?} size {n}"))
+            })
+        }
+    };
+    let vertical = resolve(tr_type_ver, n_tb_h)?;
+    let horizontal = resolve(tr_type_hor, n_tb_w)?;
+    let mut result = vec![0i32; d.len()];
+    if non_zero_w == 0 || non_zero_h == 0 {
+        return Ok(result);
+    }
+    let bound = 1i32 << log2_transform_range;
+    let two_pass = vertical.is_some() && horizontal.is_some();
+    let shift = log2_transform_range + (if two_pass { 5 } else { 6 }) - bit_depth;
+    let round = 1i32 << (shift - 1);
+    let finish = |v: i32| v.wrapping_add(round) >> shift;
+    let clip = |v: i32| (v.wrapping_add(64) >> 7).clamp(-bound, bound - 1);
+    let mut input = [0i32; 64];
+    let mut output = [0i32; 64];
+
+    // The output buffer holds the rounded vertical coefficients until
+    // the horizontal pass overwrites each row. Only gather the coded
+    // rectangle, then skip trailing zeros within each line.
+    let mut active_width = 0;
+    if let Some(k) = vertical {
         for x in 0..non_zero_w {
-            // Gather d[x][y] for y = 0..non_zero_h - 1.
-            let mut any = 0i32;
-            for y in 0..non_zero_h {
-                let v = d[y * n_tb_w + x];
-                line_in[y] = v;
-                any |= v;
+            let mut used = 0;
+            for (y, v) in input[..non_zero_h].iter_mut().enumerate() {
+                *v = d[y * n_tb_w + x];
+                if *v != 0 {
+                    used = y + 1;
+                }
             }
-            if any == 0 {
-                // Still validates the (type, size) pair.
-                one_d_transform_into(tr_type_ver, n_tb_h, 0, &[], &mut line_out)?;
+            if used == 0 {
                 continue;
             }
-            one_d_transform_into(
-                tr_type_ver,
-                n_tb_h,
-                non_zero_h,
-                &line_in[..non_zero_h],
-                &mut line_out,
-            )?;
-            for y in 0..n_tb_h {
-                e[y * n_tb_w + x] = line_out[y];
+            k.apply(&input[..used], &mut output);
+            if horizontal.is_none() {
+                for (dst, &v) in result.iter_mut().zip(&output) {
+                    *dst = finish(v);
+                }
+                return Ok(result);
+            }
+            active_width = x + 1;
+            for (row, &v) in result.chunks_exact_mut(n_tb_w).zip(&output) {
+                row[x] = clip(v);
             }
         }
-        e
     } else {
-        // nTbH == 1: e is not used; g[x][0] = d[x][0] per step 3.
-        Vec::new()
-    };
-    // Step 2 — mid-shift of 7 applied to e[x][y] to get g[x][y] (nTbH &
-    // nTbW both > 1). Clip to [CoeffMin, CoeffMax].
-    let g = if n_tb_h > 1 && n_tb_w > 1 {
-        let bound = 1i32 << log2_transform_range;
-        let mut g = vec![0i32; non_zero_w * n_tb_h];
-        for y in 0..n_tb_h {
-            for x in 0..non_zero_w {
-                let e_xy = e[y * n_tb_w + x];
-                g[y * non_zero_w + x] = ((e_xy + 64) >> 7).clamp(-bound, bound - 1);
-            }
-        }
-        g
-    } else if n_tb_h == 1 {
-        // Step 3 — g[x][0] = d[x][0].
-        let mut g = vec![0i32; non_zero_w];
-        for x in 0..non_zero_w {
-            g[x] = d[x];
-        }
-        g
-    } else {
-        // n_tb_w == 1: r[0][y] = e[0][y] per step 5. Put this into g so
-        // the step-4 branch is a no-op.
-        let mut g = vec![0i32; n_tb_h];
-        for y in 0..n_tb_h {
-            g[y] = e[y * n_tb_w];
-        }
-        g
-    };
-    // Step 4 / 5 — horizontal 1D transform per row, or passthrough
-    // when nTbW == 1.
-    let r = if n_tb_w > 1 {
-        let mut r = vec![0i32; n_tb_w * n_tb_h];
-        for y in 0..n_tb_h {
-            let row_slice = if n_tb_h > 1 {
-                &g[y * non_zero_w..(y + 1) * non_zero_w]
-            } else {
-                // nTbH == 1: single row g[0..non_zero_w].
-                &g[..non_zero_w]
-            };
-            if row_slice.iter().all(|&v| v == 0) {
-                one_d_transform_into(tr_type_hor, n_tb_w, 0, &[], &mut line_out)?;
-                continue;
-            }
-            one_d_transform_into(tr_type_hor, n_tb_w, non_zero_w, row_slice, &mut line_out)?;
-            r[y * n_tb_w..(y + 1) * n_tb_w].copy_from_slice(&line_out[..n_tb_w]);
-        }
-        r
-    } else {
-        // nTbW == 1: r[0][y] = e[0][y] — we stored that into g above.
-        let mut r = vec![0i32; n_tb_h];
-        for y in 0..n_tb_h {
-            r[y] = g[y];
-        }
-        r
-    };
-    // Step 6 — bdShift + rounding.
-    let bd_shift = if n_tb_h > 1 && n_tb_w > 1 {
-        5 + log2_transform_range - bit_depth
-    } else {
-        6 + log2_transform_range - bit_depth
-    };
-    let round = 1i32 << (bd_shift - 1);
-    let mut res = vec![0i32; n_tb_w * n_tb_h];
-    for i in 0..(n_tb_w * n_tb_h) {
-        res[i] = (r[i] + round) >> bd_shift;
+        result[..non_zero_w].copy_from_slice(&d[..non_zero_w]);
+        active_width = non_zero_w;
     }
-    Ok(res)
+    if active_width == 0 {
+        return Ok(result);
+    }
+    if let Some(k) = horizontal {
+        for row in result.chunks_exact_mut(n_tb_w) {
+            k.apply(&row[..active_width], &mut output);
+            for (dst, &v) in row.iter_mut().zip(&output) {
+                *dst = finish(v);
+            }
+        }
+    } else if vertical.is_none() {
+        result[0] = finish(d[0]);
+    }
+    Ok(result)
 }
 
 /// §8.7.4.6 — residual modification process for blocks using colour
@@ -1964,7 +1964,77 @@ mod tests {
     }
 
     #[test]
+    fn inverse_2d_matches_separate_passes() {
+        use TrType::{DctII, DctVIII, DstVII};
+        let mut seed = 123_u32;
+        for (w, h, hor, ver) in [
+            (1usize, 1usize, DctII, DctII),
+            (1, 16, DctII, DstVII),
+            (8, 1, DctVIII, DctII),
+            (2, 4, DctII, DctII),
+            (8, 32, DstVII, DctVIII),
+            (32, 4, DctVIII, DctII),
+            (16, 64, DctII, DctII),
+            (64, 16, DctII, DstVII),
+        ] {
+            for (depth, range) in [(8, 15), (12, 18), (16, 20)] {
+                for (nx, ny) in [(0, 0), (1, 1), (w, h), (w.div_ceil(2), h.div_ceil(2))] {
+                    // Uncoded tails may still contain data from another block.
+                    let mut d = vec![123; w * h];
+                    for row in d.chunks_exact_mut(w).take(ny) {
+                        for x in &mut row[..nx] {
+                            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                            *x = if seed & 3 == 0 {
+                                0
+                            } else {
+                                (seed as i32) >> (32 - range)
+                            };
+                        }
+                    }
+                    let mut reference = vec![0; w * h];
+                    for x in 0..nx {
+                        let col: Vec<_> = d.chunks_exact(w).take(ny).map(|row| row[x]).collect();
+                        let v = if h == 1 {
+                            col
+                        } else {
+                            one_d_transform(ver, h, ny, &col).unwrap()
+                        };
+                        let bound = 1 << range;
+                        for (row, y) in reference.chunks_exact_mut(w).zip(v) {
+                            row[x] = if w > 1 && h > 1 {
+                                ((y + 64) >> 7).clamp(-bound, bound - 1)
+                            } else {
+                                y
+                            };
+                        }
+                    }
+                    if w > 1 {
+                        for row in reference.chunks_exact_mut(w) {
+                            row.copy_from_slice(&one_d_transform(hor, w, nx, row).unwrap());
+                        }
+                    }
+                    let shift = range - depth + if w > 1 && h > 1 { 5 } else { 6 };
+                    for x in &mut reference {
+                        *x = (*x + (1 << (shift - 1))) >> shift;
+                    }
+                    assert_eq!(
+                        inverse_transform_2d(w, h, nx, ny, hor, ver, &d, depth, range).unwrap(),
+                        reference,
+                        "{w}x{h} {nx}x{ny} {depth} bits"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn inverse_2d_rejects_bad_input() {
+        use TrType::{DctII, DstVII};
+        assert!(inverse_transform_2d(usize::MAX, 2, 0, 0, DctII, DctII, &[], 8, 15).is_err());
+        assert!(inverse_transform_2d(0, 1, 0, 0, DctII, DctII, &[], 8, 15).is_err());
+        assert!(inverse_transform_2d(2, 2, 0, 0, DctII, DstVII, &[0; 4], 8, 15).is_err());
+        assert!(inverse_transform_2d(2, 2, 2, 2, DctII, DctII, &[0; 4], 20, 15).is_err());
+        assert!(inverse_transform_2d(2, 2, 2, 2, DctII, DctII, &[0; 4], 10, 32).is_err());
         let d = vec![0i32; 10]; // wrong size for 4x4
         assert!(
             inverse_transform_2d(4, 4, 4, 4, TrType::DctII, TrType::DctII, &d, 10, 15).is_err()
