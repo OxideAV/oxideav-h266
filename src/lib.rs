@@ -242,6 +242,7 @@ mod dbg_env;
 #[doc(hidden)]
 pub mod dci;
 // internal — exposed for tests/fuzz; not part of the stable API
+mod annex_b;
 #[doc(hidden)]
 pub mod deblock;
 pub mod decoder;
@@ -456,13 +457,14 @@ pub fn register_codecs(reg: &mut CodecRegistry) {
     );
 }
 
-/// Unified registration entry point — installs VVC into the codec
-/// sub-registry of the supplied [`oxideav_core::RuntimeContext`].
+/// Register the VVC codec and raw Annex B reader and writer (`.vvc`,
+/// `.h266` and `.266`).
 ///
 /// Also wired into `oxideav_meta::register_all` via the
 /// [`oxideav_core::register!`] macro below.
 pub fn register(ctx: &mut oxideav_core::RuntimeContext) {
     register_codecs(&mut ctx.codecs);
+    annex_b::register(&mut ctx.containers);
 }
 
 oxideav_core::register!("h266", register);

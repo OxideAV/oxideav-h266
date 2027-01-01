@@ -343,7 +343,7 @@ pub fn iter_length_prefixed(data: &[u8], length_size: u8) -> Result<Vec<NalRef<'
             len = (len << 8) | data[i + k] as usize;
         }
         i += n;
-        if len < 2 || i + len > data.len() {
+        if len < 2 || len > data.len() - i {
             return Err(Error::invalid(format!(
                 "h266: length-prefixed NAL out of bounds (len={len}, remaining={})",
                 data.len() - i

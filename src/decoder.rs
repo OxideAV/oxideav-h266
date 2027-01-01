@@ -465,30 +465,19 @@ impl H266Decoder {
         let result = (|| -> Result<()> {
             let mut sink = |pic: DecodedPicture| out.push(pic);
             match self.framing {
-                Framing::LengthPrefixed(n) => {
-                    let nals = iter_length_prefixed(data, n)?;
-                    let raws: Vec<&[u8]> = nals.iter().map(|n| n.raw).collect();
-                    for raw in raws {
-                        self.push_nal(raw, &mut sink)?;
+                Framing::Auto if starts_with_start_code(data) => {
+                    for nal in iter_annex_b(data) {
+                        self.push_nal(nal.raw, &mut sink)?;
                     }
                 }
-                Framing::Auto => {
-                    if starts_with_start_code(data) {
-                        let raws: Vec<&[u8]> = iter_annex_b(data).map(|n| n.raw).collect();
-                        for raw in raws {
-                            self.push_nal(raw, &mut sink)?;
-                        }
-                    } else {
-                        let nals = iter_length_prefixed(data, 4).map_err(|e| {
-                            Error::invalid(format!(
-                                "h266: packet is neither an Annex B byte stream nor 4-byte \
-                                 length-prefixed sample data ({e})"
-                            ))
-                        })?;
-                        let raws: Vec<&[u8]> = nals.iter().map(|n| n.raw).collect();
-                        for raw in raws {
-                            self.push_nal(raw, &mut sink)?;
-                        }
+                framing => {
+                    let nals=match framing {
+                        Framing::LengthPrefixed(n)=>iter_length_prefixed(data,n)?,
+                        Framing::Auto=> iter_length_prefixed(data,4).map_err(|e|
+                            Error::invalid(format!("h266: packet is neither an Annex B byte stream nor a 4-byte length-prefixed sample ({e})")))?,
+                    };
+                    for nal in nals {
+                        self.push_nal(nal.raw, &mut sink)?;
                     }
                 }
             }
@@ -648,8 +637,9 @@ impl H266Decoder {
     }
 }
 
-fn starts_with_start_code(data: &[u8]) -> bool {
-    data.starts_with(&[0, 0, 1]) || data.starts_with(&[0, 0, 0, 1])
+pub(crate) fn starts_with_start_code(data: &[u8]) -> bool {
+    let zeros = data.iter().take_while(|&&b| b == 0).count();
+    zeros >= 2 && data.get(zeros) == Some(&1)
 }
 
 /// Crop a reconstruction to its conformance window and pack it as a
@@ -810,6 +800,29 @@ impl Decoder for H266Decoder {
 #[deprecated(since = "0.0.11", note = "use `H266Decoder`")]
 pub type FoundationDecoder = H266Decoder;
 
+/// Single-layer picture boundary after a VCL unit, shared by the
+/// incremental demuxer and in-memory packet splitter.
+pub(crate) fn starts_access_unit(t: NalUnitType, payload: &[u8]) -> bool {
+    if t.is_vcl() {
+        return payload.first().is_some_and(|b| b & 0x80 != 0);
+    }
+    let t_u8 = t.as_u8();
+    matches!(
+        t,
+        NalUnitType::AudNut
+            | NalUnitType::OpiNut
+            | NalUnitType::DciNut
+            | NalUnitType::VpsNut
+            | NalUnitType::SpsNut
+            | NalUnitType::PpsNut
+            | NalUnitType::PrefixApsNut
+            | NalUnitType::PhNut
+            | NalUnitType::PrefixSeiNut
+    ) || t_u8 == 26
+        || t_u8 == 28
+        || t_u8 == 29
+}
+
 /// Split an Annex B elementary stream into access units (§7.4.2.4.3,
 /// single-layer form): a new access unit starts at the first AUD /
 /// OPI / DCI / VPS / SPS / PPS / prefix APS / PH / prefix SEI /
@@ -836,35 +849,11 @@ pub fn split_access_units(annex_b: &[u8]) -> Vec<&[u8]> {
             starts.push(begin);
         }
         let t = nal.header.nal_unit_type;
-        let t_u8 = t.as_u8();
-        let starts_au = matches!(
-            t,
-            NalUnitType::AudNut
-                | NalUnitType::OpiNut
-                | NalUnitType::DciNut
-                | NalUnitType::VpsNut
-                | NalUnitType::SpsNut
-                | NalUnitType::PpsNut
-                | NalUnitType::PrefixApsNut
-                | NalUnitType::PhNut
-                | NalUnitType::PrefixSeiNut
-        ) || t_u8 == 26
-            || t_u8 == 28
-            || t_u8 == 29;
-        if t.is_vcl() {
-            let ph_in_sh = nal
-                .payload()
-                .first()
-                .map(|b| b & 0x80 != 0)
-                .unwrap_or(false);
-            if seen_vcl && ph_in_sh && starts.last() != Some(&begin) {
-                starts.push(begin);
-            }
-            seen_vcl = true;
-        } else if starts_au && seen_vcl {
+        if seen_vcl && starts_access_unit(t, nal.payload()) {
             starts.push(begin);
             seen_vcl = false;
         }
+        seen_vcl |= t.is_vcl();
     }
     let mut out = Vec::with_capacity(starts.len());
     for (i, &s) in starts.iter().enumerate() {

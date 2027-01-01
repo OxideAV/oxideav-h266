@@ -10,6 +10,13 @@ in output order. Both decoder paths match all **112 staged JVET streams**
 byte for byte, including the 12-bit and 16-bit range extensions, adaptive
 colour transform, reference picture resampling and inter-layer prediction.
 
+`register` also installs an Annex B reader and writer for `.vvc`, `.h266`
+and `.266`. The reader buffers one coded picture (limit 256 MiB) plus
+lookahead. It reports the first SPS dimensions and assigns decode-order
+timestamps. Display timestamps come from the decoder. Raw files have no
+index or declared duration. The writer accepts Annex B packets or
+length-prefixed samples with a `vvcC` configuration record.
+
 For multilayer streams, set `output_layer_set` in the registry options or
 call `StreamDecoder::set_output_layer_set` to override the OPI or VPS
 default. The direct decoder reports `layer_id` and `output_flag` on each

@@ -124,10 +124,29 @@ fn check_output_set(
     let packets: Vec<Vec<u8>> = if whole {
         vec![bs.clone()]
     } else {
-        split_access_units(&bs)
-            .iter()
-            .map(|au| au.to_vec())
-            .collect()
+        // Feed the streaming Annex B demuxer and require the same
+        // boundaries as the in-memory splitter before checking pixels.
+        let mut ctx = oxideav_core::RuntimeContext::new();
+        oxideav_h266::register(&mut ctx);
+        let input = std::fs::File::open(dir.join(format!("{name}.bit"))).unwrap();
+        let mut demuxer = ctx
+            .containers
+            .open_demuxer("h266", Box::new(input), &ctx.codecs)
+            .map_err(|e| format!("opening raw stream: {e}"))?;
+        let mut data = Vec::new();
+        for (i, unit) in split_access_units(&bs).into_iter().enumerate() {
+            let pkt = demuxer
+                .next_packet()
+                .map_err(|e| format!("reading access unit {i}: {e}"))?;
+            if pkt.data != unit || pkt.dts != Some(i as i64) || pkt.pts.is_some() {
+                return Err(format!("raw access unit {i} differs in framing or timing"));
+            }
+            data.push(pkt.data);
+        }
+        if !matches!(demuxer.next_packet(), Err(Error::Eof)) {
+            return Err("expected EOF after final access unit".into());
+        }
+        data
     };
     let n_packets = packets.len();
     let result = decode_packets(packets, ols);
