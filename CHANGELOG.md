@@ -4,6 +4,21 @@ All notable changes to this crate are recorded here.
 
 ## [Unreleased]
 
+## [0.0.17](https://github.com/OxideAV/oxideav-h266/compare/v0.0.16...v0.0.17) - 2027-01-01
+
+### Added
+
+- stream raw VVC Annex B input and write VVC from raw or length-prefixed packets
+- decode 12- and 16-bit VVC range extensions and expose layer selection
+- decode VVC inter-layer references and select output layer sets
+- resample VVC references and isolate independent video layers
+- decode VVC adaptive colour transform and 32-sample transform tiles
+
+### Other
+
+- reuse one VVC inverse transform buffer and vectorize across samples
+- derive both VVC joint chroma residuals with one inverse transform
+
 ## [0.0.16](https://github.com/OxideAV/oxideav-h266/compare/v0.0.15...v0.0.16) - 2027-01-01
 
 ### Fixed
